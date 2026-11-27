@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "明道云流程合并助手",
+  "version": "0.5.0",
+  "minimum_chrome_version": "116",
+  "description": "读取流程、预览节点展开与引用调整，并在明确确认后写入原流程。",
+  "permissions": ["activeTab", "tabs", "sidePanel", "scripting", "storage"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "options_page": "welcome.html",
+  "background": {"service_worker": "background.js", "type": "module"},
+  "action": {"default_title": "打开流程合并助手"},
+  "side_panel": {"default_path": "panel.html"},
+  "content_security_policy": {"extension_pages": "script-src 'self'; object-src 'none'; connect-src 'none'; base-uri 'none'"}
+}

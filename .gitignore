@@ -1,0 +1,18 @@
+# Local business data and generated packages
+.bridge-backups/
+dist/
+
+# Dependencies, logs and local configuration
+node_modules/
+coverage/
+*.log
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.crx
+
+# OS metadata
+.DS_Store
+Thumbs.db

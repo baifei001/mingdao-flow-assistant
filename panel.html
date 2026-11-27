@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>明道云流程合并助手</title>
+    <link rel="stylesheet" href="panel.css">
+  </head>
+  <body>
+    <main class="shell">
+      <header class="hero">
+        <div>
+          <p class="eyebrow">分析与确认工具</p>
+          <h1>流程合并助手</h1>
+          <p class="lede">将来源流程的节点插入目标流程。</p>
+        </div>
+        <span class="read-only">写入需确认</span>
+      </header>
+      <div id="operation-status" class="operation-status neutral" role="status" aria-live="polite">等待操作。</div>
+
+      <section id="connection-guide" class="surface page-surface">
+        <div class="section-heading">
+          <div>
+            <h2>连接 HAP 站点</h2>
+            <p id="site-label">打开并登录 HAP 流程设计器。</p>
+          </div>
+          <button id="refresh-page" class="button secondary" type="button">检查页面</button>
+        </div>
+        <div id="page-status" class="status neutral">尚未读取当前页面。</div>
+        <div class="actions">
+          <button id="connect-site" class="button primary" type="button" disabled>连接当前 HAP 站点</button>
+          <button id="open-guide" class="button ghost" type="button">首次使用引导</button>
+        </div>
+        <div id="connection-status" class="status neutral" role="status">未连接。</div>
+      </section>
+
+      <section class="surface">
+        <div class="section-heading">
+          <div>
+            <h2>目标流程（接收节点）</h2>
+            <p id="destination-label">尚未读取目标流程。</p>
+          </div>
+          <button id="load-sample" class="button ghost" type="button">载入示例</button>
+        </div>
+        <button id="read-current" class="button primary" type="button" disabled>读取当前目标流程</button>
+        <div class="cross-flow-grid">
+          <label class="field compact">
+            <span>来源流程（提供节点）</span>
+            <input id="child-process-id" type="text" spellcheck="false" placeholder="粘贴流程设计器链接或流程 ID">
+          </label>
+          <button id="read-child" class="button secondary" type="button" disabled>读取来源流程</button>
+          <label class="field compact">
+            <span>插入位置（这个节点之后）</span>
+            <select id="target-select" disabled>
+              <option>先读取目标流程</option>
+            </select>
+          </label>
+        </div>
+        <div id="child-status" class="status neutral">尚未读取来源流程。</div>
+        <details class="snapshot-details">
+          <summary>流程快照与手工导入</summary>
+        <label class="field">
+          <span>目标流程快照</span>
+          <textarea id="parent-json" rows="8" spellcheck="false" placeholder='{"id":"...","startEventId":"...","flowNodeMap":{...}}'></textarea>
+        </label>
+        <label class="field">
+          <span>来源流程快照（可选）</span>
+          <textarea id="child-json" rows="8" spellcheck="false" placeholder="如果父流程快照已包含子流程，可留空。"></textarea>
+        </label>
+        </details>
+        <div class="form-row">
+          <label class="field compact">
+            <span>目标中已有的子流程调用（预览）</span>
+            <select id="call-select" disabled>
+              <option>先导入父流程</option>
+            </select>
+          </label>
+          <label class="check-field">
+            <input id="confirm-single" type="checkbox">
+            <span>我确认数据源业务上始终是单条记录</span>
+          </label>
+        </div>
+        <div class="actions">
+          <button id="analyze" class="button primary" type="button">生成合并预览</button>
+          <button id="clear" class="button secondary" type="button">清空</button>
+        </div>
+        <div id="input-status" class="status neutral">等待导入配置。</div>
+      </section>
+
+      <section id="result" class="surface result-surface" hidden>
+        <div class="result-header">
+          <div>
+            <p class="eyebrow">目标流程写入预览</p>
+            <h2 id="result-title">合并预览</h2>
+          </div>
+          <div class="result-actions">
+            <button id="export" class="button secondary" type="button" disabled>下载 JSON</button>
+            <button id="write" class="button danger" type="button" disabled>写入原流程</button>
+          </div>
+        </div>
+        <label id="write-confirm-row" class="write-confirm" hidden>
+          <input id="confirm-write" type="checkbox">
+          <span id="write-confirm-label">我确认将这些节点写入目标流程草稿。</span>
+        </label>
+        <div id="write-status" class="status neutral">写入功能仅对无阻塞候选方案开放。</div>
+        <div id="summary" class="summary-grid"></div>
+        <div class="result-columns">
+          <div>
+            <h3>问题与确认项</h3>
+            <ul id="issues" class="issue-list"></ul>
+          </div>
+          <div>
+            <h3>节点变化</h3>
+            <div id="nodes" class="node-list"></div>
+          </div>
+        </div>
+        <details>
+          <summary>查看原始方案 JSON</summary>
+          <pre id="raw-plan"></pre>
+        </details>
+      </section>
+      <details class="backup-section">
+        <summary>本地备份</summary>
+        <div class="actions">
+          <button id="write-check" class="button secondary" type="button" disabled>检查上次写入</button>
+          <button id="backup-refresh" class="button secondary" type="button">刷新备份</button>
+          <button id="backup-export" class="button secondary" type="button" disabled>导出备份</button>
+        </div>
+        <label class="field"><span>写入前快照</span><select id="backup-select"><option value="">尚未加载备份</option></select></label>
+        <div id="backup-status" class="status neutral" role="status">备份保存在当前浏览器中。</div>
+      </details>
+      <footer class="panel-footer"><a href="privacy.html" target="_blank">隐私说明</a></footer>
+    </main>
+    <script type="module" src="panel.js"></script>
+  </body>
+</html>

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>首次连接 · 明道云流程合并助手</title><link rel="stylesheet" href="panel.css">
+</head>
+<body class="welcome-page">
+  <main class="shell welcome-shell">
+    <header class="hero"><div><p class="eyebrow">首次使用</p><h1>连接你的 HAP</h1><p class="lede">明道云流程合并助手</p></div></header>
+    <ol class="setup-steps">
+      <li>打开 HAP，登录后进入需要接收节点的目标流程。</li>
+      <li>选择下方页面，授权插件访问这个站点。</li>
+      <li>回到目标流程，点击工具栏中的扩展图标打开侧边栏。</li>
+    </ol>
+    <label class="field"><span>已打开的流程页面</span><select id="setup-tab"><option value="">正在查找…</option></select></label>
+    <div class="actions">
+      <button id="setup-connect" class="button primary" disabled>授权并连接</button>
+      <button id="setup-refresh" class="button secondary">刷新页面列表</button>
+      <button id="setup-saas" class="button ghost">打开明道云</button>
+    </div>
+    <div id="setup-status" class="status neutral" role="status" aria-live="polite">正在检查已打开的流程页面。</div>
+    <p class="privacy-note">授权仅用于你选择的站点。登录、数据权限由 HAP 管理；备份保存在当前浏览器的扩展中。插件不会自动发布或执行流程。</p>
+    <a href="privacy.html">隐私说明</a>
+  </main>
+  <script type="module" src="welcome.js"></script>
+</body>
+</html>
