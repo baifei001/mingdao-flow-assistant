@@ -3,6 +3,14 @@
 Chrome / Edge Manifest V3 扩展，使用 HAP 流程设计器当前登录态读取与保存节点。
 用户不需要 Node、Python、HAP CLI、localhost 服务或 API Key。
 
+## 下载
+
+[下载最新插件 ZIP](https://github.com/baifei001/mingdao-flow-assistant/releases/latest/download/mingdao-flow-assistant.zip)
+· [全部发布版本](https://github.com/baifei001/mingdao-flow-assistant/releases)
+
+请选择 `mingdao-flow-assistant.zip`，GitHub 自动提供的 `Source code` 是源码归档。
+分发包附带 `SHA256SUMS.txt` 校验文件。安装步骤见下文。
+
 ## 安装和首次连接
 
 1. 解压分发 ZIP，在浏览器扩展管理页开启开发者模式，加载含 `manifest.json` 的目录。
@@ -51,3 +59,15 @@ Chrome / Edge Manifest V3 扩展，使用 HAP 流程设计器当前登录态读�
 
 `scripts/bridge.mjs` 等旧 CLI 工具仅为历史开发参考，0.5 的扩展不连接或依赖它们。
 自动测试使用模拟 HAP 边界，不会写入真实账号流程。真实部署仍需要登录后验收。
+
+### 自动发布
+
+推送到 `main` 后，GitHub Actions 会依次运行测试、扩展检查、白名单打包和 ZIP
+内容核验，通过后自动发布到 Releases。失败时不发布新包。也可以在 Actions 中
+手动运行 `Package and release extension`，仅允许从 `main` 发布。
+
+每次发布使用独立标签 `v<扩展版本>-build.<运行编号>.<重试编号>`，保留旧版本，
+最新下载链接始终指向最近成功发布的包。使用 GitHub 自动提供的临时令牌，
+无需配置个人访问令牌；工作流只在发布任务中申请仓库内容写权限。
+自动构建包仍需在真实 HAP 环境验收。解压加载方式不支持浏览器自动更新，
+更新时替换原目录文件并在扩展管理页重新加载。

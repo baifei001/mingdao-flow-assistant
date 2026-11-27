@@ -1,0 +1,108 @@
+name: Package and release extension
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extension-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+
+      - name: Run tests
+        run: npm test
+
+      - name: Check extension
+        run: npm run check
+
+      - name: Package extension
+        run: npm run package
+
+      - name: Verify ZIP and prepare release
+        id: package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archives = @(Get-ChildItem -LiteralPath dist -Filter '*.zip' -File)
+          if ($archives.Count -ne 1) { throw 'Expected exactly one release ZIP.' }
+          $archive = $archives[0]
+          $manifest = Get-Content -LiteralPath manifest.json -Raw -Encoding utf8 | ConvertFrom-Json
+          if ($manifest.version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw 'Invalid extension version.' }
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead($archive.FullName)
+          try {
+            $names = @($zip.Entries | ForEach-Object { $_.FullName })
+            if ($names -notcontains 'manifest.json' -or $names -notcontains 'INSTALL.txt') {
+              throw 'The ZIP must contain manifest.json and INSTALL.txt at its root.'
+            }
+            foreach ($name in $names) {
+              if ($name -notmatch '^(manifest\.json|background\.js|panel\.(html|css|js)|welcome\.(html|js)|privacy\.html|INSTALL\.txt|src/[a-z-]+\.js)$') {
+                throw "Unexpected release file: $name"
+              }
+            }
+            $reader = [IO.StreamReader]::new($zip.GetEntry('manifest.json').Open())
+            try { $packedManifest = $reader.ReadToEnd() | ConvertFrom-Json }
+            finally { $reader.Dispose() }
+            if ($packedManifest.version -ne $manifest.version) { throw 'Packaged version mismatch.' }
+          } finally { $zip.Dispose() }
+
+          Copy-Item -LiteralPath $archive.FullName -Destination dist/mingdao-flow-assistant.zip
+          $hash = (Get-FileHash -LiteralPath dist/mingdao-flow-assistant.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  mingdao-flow-assistant.zip" | Set-Content -LiteralPath dist/SHA256SUMS.txt -Encoding utf8
+          "version=$($manifest.version)" >> $env:GITHUB_OUTPUT
+          "tag=v$($manifest.version)-build.$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ steps.package.outputs.version }}
+          RELEASE_TAG: ${{ steps.package.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $notes = @(
+            "扩展版本：$env:RELEASE_VERSION"
+            "代码提交：$env:GITHUB_SHA"
+            ""
+            "请下载 mingdao-flow-assistant.zip；Source code 是源码归档。"
+            "解压 ZIP，在 Chrome / Edge 扩展管理页开启开发者模式，加载含 manifest.json 的目录。"
+            "首次安装会自动打开授权连接引导，无需 Node、CLI、API Key 或本地服务。"
+            "更新时替换原目录文件，并在扩展管理页点击重新加载。"
+            ""
+            "此包由 main 分支自动构建，已通过自动测试和扩展检查。"
+            "自动构建不代表已经完成真实 HAP 环境验收。"
+            "当前写入支持普通数据节点和多条查询的单链；分支和嵌套流程暂不支持写入。"
+            "SHA256SUMS.txt 用于核对 ZIP 下载完整性。"
+          )
+          $notes | Set-Content -LiteralPath dist/release-notes.md -Encoding utf8
+          gh release create $env:RELEASE_TAG `
+            dist/mingdao-flow-assistant.zip dist/SHA256SUMS.txt `
+            --target $env:GITHUB_SHA `
+            --title "v$env:RELEASE_VERSION (Build $env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT)" `
+            --notes-file dist/release-notes.md `
+            --latest
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub release publication failed.' }
