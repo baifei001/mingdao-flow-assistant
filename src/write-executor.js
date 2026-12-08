@@ -1,3 +1,5 @@
+import {copyNodeConfig} from './node-config.js';
+
 const CONFIG_KEYS = Object.freeze({
   6: new Set(['name', 'actionId', 'appId', 'appType', 'sourceAppId', 'sourceAppType', 'selectNodeId', 'fields', 'operateCondition', 'sorts', 'executeType', 'random', 'destroy', 'filters', 'execute', 'returnNew', 'ignoreError', 'flowNodeMap']),
   13: new Set(['name', 'actionId', 'appId', 'selectNodeId', 'fields', 'operateCondition', 'sorts', 'random', 'destroy', 'filters', 'numberFieldValue', 'execute']),
@@ -19,7 +21,7 @@ export function replacePreviewIds(value, mapping) {
 }
 
 export function writeConfigForNode(node, mapping) {
-  const raw = replacePreviewIds(node.config || {}, mapping);
+  const raw = replacePreviewIds(copyNodeConfig(node.config || {}), mapping);
   const accepted = CONFIG_KEYS[node.type];
   if (!accepted) throw new Error(`节点类型 ${node.type} 尚未接入写入执行器。`);
   const config = Object.fromEntries(Object.entries(raw).filter(([key]) => accepted.has(key)));

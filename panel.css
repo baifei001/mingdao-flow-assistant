@@ -74,6 +74,8 @@ select { height: 34px; padding: 0 9px; }
 .source-node-row small { display: block; color: var(--muted); font-size: 11px; }
 .source-node-row:has(input:checked) { background: #edf8f2; }
 .source-node-row input { margin-top: 2px; }
+.reference-controls { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+.reference-controls .field { margin-bottom: 14px; }
 .compact { margin-bottom: 0; }
 .check-field { display: flex; align-items: center; gap: 8px; min-height: 34px; font-weight: 500; }
 .check-field input { width: 15px; height: 15px; accent-color: var(--blue); }

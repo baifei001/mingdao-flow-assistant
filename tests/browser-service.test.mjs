@@ -57,7 +57,7 @@ function fixture({granted = true, moved = false, mutate = false, failSave = fals
         const previous = map[request.payload.prveId];
         map[id] = {id, typeId: request.payload.typeId, name: request.payload.name,
           prveId: previous.id, nextId: previous.nextId};
-        map[previous.nextId].prveId = id;
+        if (map[previous.nextId]) map[previous.nextId].prveId = id;
         previous.nextId = id;
         data = {flowNodeMap: map};
       } else if (mutate && request.action === 'save') {
@@ -230,6 +230,80 @@ test('a tampered selection is rejected before the backup or first mutation', asy
   await assert.rejects(() => f.service.write(f.context, plan, 'WRITE_ORIGINAL'), /变化|重新/);
   assert.equal(f.requests.some(request => ['add', 'save'].includes(request.action)), false);
   assert.deepEqual(f.stored, {});
+});
+
+const batchTargetId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+function prepareBatchCopy(f) {
+  const selected = addSelectableNode(f);
+  f.records[parentId].flowNodeMap[startId].nextId = batchTargetId;
+  f.records[parentId].flowNodeMap[batchTargetId] = {
+    id: batchTargetId, typeId: 13, appId: 'lines', appType: 1, actionId: '401',
+    name: '目标多条查询', prveId: startId, nextId, fields: [],
+  };
+  f.records[parentId].flowNodeMap[nextId].prveId = batchTargetId;
+  Object.assign(f.records[childId].flowNodeMap[queryId], {appType: 1, actionId: '401'});
+  Object.assign(f.records[childId].flowNodeMap[selected], {
+    actionId: '1', selectNodeId: queryId,
+    fields: [
+      {fieldId: 'amount', nodeId: queryId, sureNodeId: queryId, nodeTypeId: 13, nodeAppId: 'lines', fieldValueId: 'quantity'},
+      {fieldId: 'order', nodeId: childStart, sureNodeId: childStart, nodeTypeId: 0, nodeAppId: 'orders', fieldValueId: 'rowid'},
+    ],
+    controls: [{flowNodeAppDtos: [{nodeId: 'bbbbbbbbbbbbbbbbbbbbbbbb'}]}],
+  });
+  return selected;
+}
+
+async function batchPlanFor(f, selected) {
+  const parent = normalizeBundle(await f.service.readBundle(f.context, parentId));
+  const child = normalizeBundle(await f.service.readBundle(f.context, childId));
+  return planInsertAfter({flows: {...parent.flows, ...child.flows}}, parentId, childId, batchTargetId, {
+    selectedNodeIds: [selected], referenceMapping: {[childStart]: startId},
+  });
+}
+
+test('batch node copy binds the upstream query and a separate header, preserving all assignments', async () => {
+  const f = fixture({mutate: true});
+  const selected = prepareBatchCopy(f);
+  const original = structuredClone(f.records[childId]);
+  const plan = await batchPlanFor(f, selected);
+  assert.equal(plan.status, 'candidate');
+  assert.equal(plan.sourceBinding.sourceNodeId, queryId);
+  const result = await f.service.write(f.context, plan, 'WRITE_ORIGINAL');
+  assert.equal(result.created.length, 1);
+  const saved = f.records[parentId].flowNodeMap[result.created[0].realId];
+  assert.equal(saved.actionId, '1');
+  assert.equal(saved.selectNodeId, batchTargetId);
+  assert.equal(saved.fields[0].nodeId, batchTargetId);
+  assert.equal(saved.fields[0].sureNodeId, batchTargetId);
+  assert.equal(saved.fields[0].nodeTypeId, 13);
+  assert.equal(saved.fields[1].nodeId, startId);
+  assert.equal(saved.fields[0].fieldValueId, 'quantity');
+  assert.equal(f.records[parentId].flowNodeMap[batchTargetId].nextId, saved.id);
+  assert.equal(saved.nextId, nextId);
+  assert.deepEqual(f.records[childId], original);
+});
+
+test('batch binding or supplemental worksheet changes invalidate the preview before any write', async () => {
+  for (const id of [batchTargetId, startId]) {
+    const f = fixture({mutate: true});
+    const selected = prepareBatchCopy(f);
+    const plan = await batchPlanFor(f, selected);
+    f.records[parentId].flowNodeMap[id].appId = 'changed-sheet';
+    await assert.rejects(() => f.service.write(f.context, plan, 'WRITE_ORIGINAL'), /变化|重新/);
+    assert.equal(f.requests.some(request => ['add', 'save'].includes(request.action)), false);
+    assert.deepEqual(f.stored, {});
+  }
+});
+
+test('explicit single-record confirmation still works for legacy data targets', async () => {
+  const f = fixture({mutate: true});
+  Object.assign(f.records[parentId].flowNodeMap[nextId], {appId: 'orders', appType: 1});
+  const parent = normalizeBundle(await f.service.readBundle(f.context, parentId));
+  const child = normalizeBundle(await f.service.readBundle(f.context, childId));
+  const plan = planInsertAfter({flows: {...parent.flows, ...child.flows}}, parentId, childId, nextId, {confirmSingle: true});
+  assert.equal(plan.status, 'candidate');
+  const result = await f.service.write(f.context, plan, 'WRITE_ORIGINAL', {confirmSingle: true});
+  assert.equal(result.created.length, 1);
 });
 
 test('confirmed browser-only insertion keeps continuation and local backup, then rejects replay', async () => {

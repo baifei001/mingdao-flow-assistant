@@ -40,6 +40,37 @@ if (new URLSearchParams(location.search).has('selection')) {
     actionId: '2', selectNodeId: queryId, fields: [], prveId: middleId, nextId: '99',
   };
 }
+if (new URLSearchParams(location.search).has('batch-copy')) {
+  const targetId = 'dddddddddddddddddddddddd';
+  const selectedId = 'eeeeeeeeeeeeeeeeeeeeeeee';
+  const planId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+  const branchId = 'ffffffffffffffffffffffff';
+  const armId = 'abababababababababababab';
+  flows[parentId].flowNodeMap[startId].nextId = targetId;
+  flows[parentId].flowNodeMap[targetId] = {
+    id: targetId, typeId: 13, appId: 'lines', appType: 1, actionId: '401',
+    name: '目标明细查询', prveId: startId, nextId,
+  };
+  flows[parentId].flowNodeMap[nextId].prveId = targetId;
+  const source = flows[childId].flowNodeMap;
+  source[childStart].nextId = planId;
+  source[planId] = {id: planId, typeId: 6, name: '旧计划数据', nextId: branchId};
+  source[branchId] = {id: branchId, typeId: 1, name: '未复制的分支', flowIds: [armId], nextId: queryId};
+  source[armId] = {id: armId, typeId: 2, name: '分支条件', nextId: queryId};
+  Object.assign(source[queryId], {actionId: '401', nextId: selectedId});
+  source[selectedId] = {
+    id: selectedId, typeId: 6, name: '按明细批量新增', appId: 'outputs', appType: 1,
+    actionId: '1', selectNodeId: queryId, prveId: queryId, nextId: '99',
+    fields: [
+      {fieldId: 'qty', nodeId: queryId, sureNodeId: queryId, fieldValueId: 'quantity', nodeTypeId: 13},
+      {fieldId: 'header', nodeId: childStart, sureNodeId: childStart, fieldValueId: 'rowid', nodeTypeId: 0},
+      {fieldId: 'unused', fieldValue: '', fieldValueId: '', fieldValueType: '', custom: false, isClear: false, sourceType: null, nodeId: planId, sureNodeId: planId},
+    ],
+    controls: [{flowNodeAppDtos: [{nodeId: planId}]}],
+    batchNodes: [{nodeId: queryId}],
+    flowNodeList: [{nodeId: planId}],
+  };
+}
 let granted = false;
 let firstDenial = new URLSearchParams(location.search).has('deny');
 const data = {};
@@ -81,7 +112,7 @@ const api = {
       const id = (BigInt('0x777777777777777777777777') + BigInt(createdCount++)).toString(16);
       const prev = map[request.payload.prveId];
       map[id] = {id, typeId: request.payload.typeId, name: request.payload.name, prveId: prev.id, nextId: prev.nextId};
-      map[prev.nextId].prveId = id;
+      if (map[prev.nextId]) map[prev.nextId].prveId = id;
       prev.nextId = id;
       value = map;
     } else if (request.action === 'save') {

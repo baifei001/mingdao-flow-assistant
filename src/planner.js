@@ -1,4 +1,6 @@
 import {clone, typeOf, isHelper, innerId, walkFlow, TERMINALS} from './graph.js';
+import {copyNodeConfig} from './node-config.js';
+import {accessibleNode, recordCardinality, sameRecordSource, updateReferenceMetadata} from './copy-context.js';
 
 const ID_KEYS = new Set(['nodeId', 'selectNodeId', 'sureNodeId', 'sourceNodeId', 'fromNodeId', 'toNodeId', 'fieldNodeId', 'prveId', 'prevId', 'nextId', 'parentId']);
 const LITERAL_KEYS = new Set(['fieldId', 'filedId', 'controlId', 'fieldValueId', 'appId', 'worksheetId', 'nodeAppId', 'triggerId', 'subProcessId', 'processId', 'id']);
@@ -179,6 +181,8 @@ export function planInsertAfter(bundle, parentId, childId, targetId, options = {
     childName: child?.name || childId,
     insertion: {targetId, targetName: target?.name || targetId, position: 'after'},
     selection: {mode: 'all'},
+    referenceMapping: {},
+    referenceBindings: [],
     issues,
     changes,
     nodeMapping: {},
@@ -220,23 +224,7 @@ export function planInsertAfter(bundle, parentId, childId, targetId, options = {
   for (const problem of childWalk.problems) issue('blocker', problem.code, `子流程：${problem.message}`);
   if (!parentWalk.rows.some(row => row.id === targetId)) issue('blocker', 'unreachable_target', '目标插入节点不在父流程可达路径上。', targetId);
   if (childWalk.detached.length) issue('review', 'detached_nodes', `子流程有 ${childWalk.detached.length} 个未连接节点，不会纳入展开，请确认。`);
-  if (childWalk.rows.some(row => row.node.flowIds?.length || [1, 2].includes(typeOf(row.node)))) {
-    issue('blocker', 'branch_insertion_not_supported', '子流程包含分支路径；跨流程插入第一版只支持单链节点。');
-  }
-  const sourceType = typeOf(target);
-  const knownSingle = sourceType === 7 || (sourceType === 0 && [1, 6, 8, 9].includes(Number(target.appType)));
   const childStart = child.nodes[child.startId];
-  const sharedTriggerSource = sourceType === 0
-    && typeOf(childStart) === 0
-    && target.appId
-    && childStart?.appId
-    && target.appId === childStart.appId
-    && Number(target.appType) === Number(childStart.appType);
-  if (sourceType === 0 && !sharedTriggerSource) {
-    issue('blocker', 'trigger_target', '目标节点是流程触发节点，只有与子流程开始节点使用同一数据源时才能插入。', targetId);
-  }
-  if (sourceType === 13) issue('blocker', 'collection_source', '目标节点输出多条/数组数据，不能映射为单条子流程开始记录。', targetId);
-  else if (!knownSingle && !options.confirmSingle) issue('review', 'confirm_single', '请确认目标节点输出在业务上始终是单条记录。', targetId);
   const availableRows = childWalk.rows.filter(row => row.id !== child.startId && !isHelper(row.node));
   const partial = options.selectedNodeIds !== undefined;
   let selectedRows = availableRows;
@@ -254,12 +242,67 @@ export function planInsertAfter(bundle, parentId, childId, targetId, options = {
     selectedRows = availableRows.filter(row => requestedIds.has(row.id));
     base.selection.nodeIds = selectedRows.map(row => row.id);
   }
+  const scopedRows = partial ? selectedRows : childWalk.rows;
+  if (scopedRows.some(row => row.depth > 0 || row.node.flowIds?.length || [1, 2].includes(typeOf(row.node)))) {
+    issue('blocker', 'branch_insertion_not_supported', '本次复制范围包含分支或分支内节点，当前只支持主链业务节点。');
+  }
+  let source = childStart;
+  const selectedIds = new Set(selectedRows.map(row => row.id));
+  const upstreamId = selectedRows[0]?.node.selectNodeId;
+  if (partial && upstreamId && !selectedIds.has(upstreamId)
+    && accessibleNode(childWalk.rows, upstreamId, selectedRows[0].id)
+    && sameRecordSource(child.nodes[upstreamId], target)) {
+    source = child.nodes[upstreamId];
+  }
+  const sourceMatches = sameRecordSource(source, target);
+  base.sourceBinding = {
+    sourceNodeId: source.id, sourceName: source.name || source.id,
+    targetNodeId: targetId, targetName: target.name || targetId,
+    appId: source.appId || '', appType: source.appType ?? null,
+    cardinality: recordCardinality(source), validated: sourceMatches,
+  };
+  const sourceType = typeOf(target);
+  const knownSingle = recordCardinality(target) === 'single';
+  const matchingMany = partial && sourceMatches && recordCardinality(source) === 'many';
+  if (sourceType === 0 && !sourceMatches) {
+    issue('blocker', 'trigger_target', '目标触发节点与来源数据源无法确认一致。', targetId);
+  }
+  if (recordCardinality(target) === 'many' && !matchingMany) issue('blocker', 'collection_source', '插入点输出多条记录，需与所选节点原来使用的上游多条数据源匹配，不能替换单条开始记录。', targetId);
+  else if (!knownSingle && !matchingMany && !options.confirmSingle) issue('review', 'confirm_single', '请确认目标节点输出在业务上始终是单条记录。', targetId);
   const mapping = Object.create(null);
-  mapping[child.startId] = targetId;
+  mapping[source.id] = targetId;
   const namespace = `preview_insert_${targetId}_`;
   for (const {node} of selectedRows) mapping[node.id] = namespace + node.id;
+  const externalIds = new Set();
+  for (const row of selectedRows) inspectReferences(copyNodeConfig(row.node), ref => {
+    if (ref.kind === 'node-id' && ['nextId', 'prveId', 'prevId'].includes(ref.path)) return;
+    if (child.nodes[ref.id] && !selectedIds.has(ref.id) && ref.id !== source.id && !isHelper(child.nodes[ref.id])) externalIds.add(ref.id);
+  });
+  const requestedMapping = options.referenceMapping === undefined ? {} : options.referenceMapping;
+  if (!requestedMapping || typeof requestedMapping !== 'object' || Array.isArray(requestedMapping)) {
+    issue('blocker', 'invalid_binding', '数据引用对应关系格式错误，请重新选择。');
+  } else {
+    for (const [id, parentNodeId] of Object.entries(requestedMapping).sort(([a], [b]) => a.localeCompare(b))) {
+      if (!externalIds.has(id) || typeof parentNodeId !== 'string'
+        || !accessibleNode(parentWalk.rows, parentNodeId, targetId)
+        || !sameRecordSource(child.nodes[id], parent.nodes[parentNodeId])) {
+        issue('blocker', 'invalid_binding', '数据引用必须对应插入位置之前、同工作表且记录类型相同的节点，请重新选择。', id);
+      } else {
+        mapping[id] = parentNodeId;
+        base.referenceMapping[id] = parentNodeId;
+      }
+    }
+  }
+  base.referenceBindings = [...externalIds].map(id => ({
+    sourceId: id, sourceName: child.nodes[id].name || id, cardinality: recordCardinality(child.nodes[id]),
+    targetId: base.referenceMapping[id] || '',
+    candidates: parentWalk.rows.filter(row => accessibleNode(parentWalk.rows, row.id, targetId)
+      && sameRecordSource(child.nodes[id], row.node)).map(row => ({id: row.id, name: row.node.name || row.id})),
+  }));
   base.nodeMapping = {...mapping};
-  const omittedIds = new Set(Object.keys(child.nodes).filter(id => id !== child.startId && !Object.hasOwn(mapping, id)));
+  const referenceTargets = Object.create(null);
+  for (const id of [targetId, ...Object.values(base.referenceMapping)]) referenceTargets[id] = parent.nodes[id];
+  const omittedIds = new Set(Object.keys(child.nodes).filter(id => !Object.hasOwn(mapping, id)));
   if (!selectedRows.length || TERMINALS.has(childStart?.nextId)) issue('review', 'empty_child', '子流程没有可展开的业务节点。');
   const helperIds = new Set(Object.keys(child.nodes).filter(id => isHelper(child.nodes[id])));
   for (const id of helperIds) {
@@ -272,22 +315,29 @@ export function planInsertAfter(bundle, parentId, childId, targetId, options = {
   for (const {node} of selectedRows) {
     if (!SUPPORTED.has(typeOf(node))) issue('blocker', 'unsupported_node', `节点“${node.name || node.id}”类型 ${typeOf(node)} 尚不支持等价展开。`, node.id);
     if (node.isException || node.exceptionId || node.exceptionFlowId) issue('blocker', 'exception_scope', '存在异常处理路径，需要保留原异常作用范围。', node.id);
-    inspectReferences(node, ref => {
+    const dependencies = new Map();
+    const nodeConfig = copyNodeConfig(node);
+    inspectReferences(nodeConfig, ref => {
       if (partial && ref.kind === 'node-id' && ['nextId', 'prveId', 'prevId'].includes(ref.path)) return;
       if (partial && omittedIds.has(ref.id) && !helperIds.has(ref.id)) {
-        issue('blocker', 'unselected_dependency', `“${node.name || node.id}”依赖未勾选的节点“${child.nodes[ref.id]?.name || ref.id}”。请一并勾选该节点，或先在来源流程调整引用。位置：${ref.path}`, node.id);
+        const paths = dependencies.get(ref.id) || [];
+        paths.push(ref.path);
+        dependencies.set(ref.id, paths);
         return;
       }
       if (helperIds.has(ref.id)) issue('blocker', 'helper_scope', `“${node.name || node.id}”引用子流程独立的系统/局部参数，不能直接借用父流程参数。`, node.id);
       else if (!TERMINALS.has(ref.id) && !Object.hasOwn(mapping, ref.id) && ref.kind !== 'node-id') issue('blocker', 'unresolved_template', `“${node.name || node.id}”引用了未识别节点：${ref.id}`, node.id);
       else if (ref.kind === 'node-id' && !TERMINALS.has(ref.id) && !child.nodes[ref.id] && !['id', 'parentId'].includes(ref.path.split('.').at(-1))) issue('blocker', 'unresolved_reference', `“${node.name || node.id}”引用了子流程外节点：${ref.id}`, node.id);
     });
-    if (partial) inspectUnselectedValues(node, omittedIds, ref => {
+    for (const [id, paths] of dependencies) issue('blocker', 'unselected_dependency',
+      `“${node.name || node.id}”依赖未勾选的节点“${child.nodes[id]?.name || id}”（${paths.length} 处引用）。请一并勾选，或在“数据引用对应关系”中选择目标节点。位置：${paths.slice(0, 3).join('、')}`, node.id);
+    if (partial) inspectUnselectedValues(nodeConfig, omittedIds, ref => {
       issue('review', 'unselected_value', `“${node.name || node.id}”的 ${ref.path} 含有未勾选节点“${child.nodes[ref.id]?.name || ref.id}”的编号，无法确认是否为数据引用，暂不写入。`, node.id);
     });
   }
   for (const [index, row] of selectedRows.entries()) {
-    const config = rewriteReferences(clone(row.node), mapping, changes, `nodes.${row.id}`, '', unknown);
+    const rewritten = rewriteReferences(clone(copyNodeConfig(row.node)), mapping, changes, `nodes.${row.id}`, '', unknown);
+    const config = updateReferenceMetadata(rewritten, referenceTargets);
     config.id = mapping[row.id];
     config.alias = '';
     config.nextId = selectedRows[index + 1] ? mapping[selectedRows[index + 1].id] : target.nextId || '';

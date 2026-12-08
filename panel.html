@@ -89,6 +89,11 @@
           </div>
         </div>
         <p id="transfer-direction" class="transfer-direction" role="status" aria-live="polite">接收流程：未读取 · 复制来源：未读取 · 插入位置：未选择</p>
+        <div id="source-binding-status" class="status neutral" role="status" hidden></div>
+        <section id="reference-controls" class="reference-controls" hidden>
+          <h3>数据引用对应关系</h3>
+          <div id="reference-mapping-list"></div>
+        </section>
         <details class="snapshot-details">
           <summary>流程快照与手工导入</summary>
         <label class="field">
@@ -101,7 +106,7 @@
         </label>
         </details>
         <div class="form-row">
-          <label class="check-field">
+          <label id="confirm-single-row" class="check-field">
             <input id="confirm-single" type="checkbox">
             <span>我确认数据源业务上始终是单条记录</span>
           </label>

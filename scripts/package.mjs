@@ -11,6 +11,7 @@ const files = [
   'welcome.html', 'welcome.js', 'privacy.html', 'INSTALL.txt',
   'src/graph.js', 'src/planner.js', 'src/io.js', 'src/ui-state.js',
   'src/page-api.js', 'src/browser-client.js', 'src/browser-service.js', 'src/write-executor.js',
+  'src/node-config.js', 'src/copy-context.js',
 ];
 const dist = path.join(root, 'dist');
 await mkdir(dist, {recursive: true});

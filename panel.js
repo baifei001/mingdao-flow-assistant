@@ -4,12 +4,14 @@ import {writablePlanError} from './src/browser-service.js';
 import {planInline, planInsertAfter} from './src/planner.js';
 import {parseSnapshotText, serializePlan} from './src/io.js';
 import {planTitle, retainSelection, sourceReadState} from './src/ui-state.js';
+import {recordCardinality} from './src/copy-context.js';
 
 const $ = selector => document.querySelector(selector);
 const state = {
   bundle: null, parentBundle: null, childBundle: null, plan: null, context: null,
   connected: false, busy: false, consumed: false, mode: 'insert',
   copyScope: 'all', selectionSourceId: '', selectedNodeIds: new Set(),
+  referenceMapping: {},
 };
 
 const sampleParent = {
@@ -101,6 +103,7 @@ function renderSourceNodes() {
   if (state.selectionSourceId !== child.id) {
     state.selectionSourceId = child.id;
     state.selectedNodeIds.clear();
+    clearReferenceBindings();
   }
   const available = new Set(rows.map(row => row.id));
   state.selectedNodeIds = new Set([...state.selectedNodeIds].filter(id => available.has(id)));
@@ -132,6 +135,42 @@ function updateSelectionStatus(total = $('#source-node-list').children.length) {
     : `将复制全部 ${total} 个业务节点`,
   selected && !state.selectedNodeIds.size ? 'warning' : 'neutral');
   renderDirection();
+}
+
+function clearReferenceBindings({keepMapping = false} = {}) {
+  if (!keepMapping) state.referenceMapping = {};
+  $('#reference-controls').hidden = true;
+  $('#source-binding-status').hidden = true;
+  $('#reference-mapping-list').replaceChildren();
+}
+
+function renderReferenceBindings(plan) {
+  const binding = plan.sourceBinding;
+  $('#source-binding-status').hidden = !binding;
+  if (binding) {
+    setStatus($('#source-binding-status'),
+      `数据源替换：来源“${binding.sourceName}” → 接收“${binding.targetName}” · ${{many: '多条记录', single: '单条记录'}[binding.cardinality] || '记录类型待确认'}${binding.validated ? ' · 工作表一致' : ' · 数据源尚需核对'}`,
+      binding.validated ? 'success' : 'warning');
+  }
+  const bindings = plan.referenceBindings || [];
+  $('#reference-controls').hidden = !bindings.length;
+  const list = $('#reference-mapping-list');
+  list.replaceChildren();
+  for (const item of bindings) {
+    const field = document.createElement('label');
+    field.className = 'field';
+    const title = document.createElement('span');
+    title.textContent = `来源“${item.sourceName}”的数据改从哪个目标节点取？`;
+    const select = document.createElement('select');
+    select.dataset.sourceId = item.sourceId;
+    select.add(new Option(item.candidates.length ? '请选择目标流程已有节点' : '没有同工作表、同记录类型的可用节点', ''));
+    for (const node of item.candidates) select.add(new Option(node.name, node.id));
+    select.value = item.targetId || '';
+    select.disabled = state.busy || !item.candidates.length;
+    select.dataset.unavailable = item.candidates.length ? '' : 'true';
+    field.append(title, select);
+    list.append(field);
+  }
 }
 
 function setBusy(button, busy, busyLabel) {
@@ -171,6 +210,11 @@ function updateControls() {
   for (const id of ['parent-json', 'child-json', 'child-process-id', 'confirm-single', 'confirm-write']) $(`#${id}`).disabled = state.busy;
   for (const radio of document.querySelectorAll('[name="merge-mode"]')) radio.disabled = state.busy;
   for (const control of document.querySelectorAll('#copy-range input, #copy-range button')) control.disabled = state.busy;
+  for (const select of document.querySelectorAll('#reference-controls select')) select.disabled = state.busy || select.dataset.unavailable === 'true';
+  const insertionTarget = state.parentBundle?.flows[state.parentBundle.parentId]?.nodes[$('#target-select').value];
+  const showSingleConfirmation = state.mode === 'inline' || (!!insertionTarget && !recordCardinality(insertionTarget));
+  $('#confirm-single-row').hidden = !showSingleConfirmation;
+  if (!showSingleConfirmation) $('#confirm-single').checked = false;
   if (state.busy) { $('#target-select').disabled = true; $('#call-select').disabled = true; }
   else {
     $('#target-select').disabled = !state.parentBundle;
@@ -273,6 +317,7 @@ async function readCurrentFlow() {
     if (!state.connected) throw new Error('请先连接当前 HAP 站点。');
     state.parentBundle = null;
     state.bundle = null;
+    clearReferenceBindings({keepMapping: true});
     $('#parent-json').value = '';
     $('#destination-label').textContent = '正在读取接收流程…';
     renderSourceNodes();
@@ -349,6 +394,7 @@ function renderPlan(plan) {
   $('#export').disabled = false;
   state.consumed = false;
   const writeError = writablePlanError(plan);
+  renderReferenceBindings(plan);
   $('#write-confirm-row').hidden = !!writeError;
   $('#confirm-write').checked = false;
   $('#write').disabled = true;
@@ -406,7 +452,8 @@ function renderPlan(plan) {
     nodes.append(row);
   }
   $('#raw-plan').textContent = serializePlan(plan);
-  $('#result').scrollIntoView({behavior: 'smooth', block: 'start'});
+  const missingBinding = plan.referenceBindings?.some(binding => !binding.targetId);
+  $(missingBinding ? '#reference-controls' : '#result').scrollIntoView({behavior: 'smooth', block: 'start'});
 }
 
 async function readCurrentPage({fromUser = false} = {}) {
@@ -429,6 +476,7 @@ async function readCurrentPage({fromUser = false} = {}) {
       state.bundle = null;
       state.selectionSourceId = '';
       state.selectedNodeIds.clear();
+      clearReferenceBindings();
       $('#parent-json').value = '';
       $('#child-json').value = '';
       $('#child-process-id').value = '';
@@ -474,6 +522,7 @@ $('#read-child').addEventListener('click', readChildFlow);
 for (const radio of document.querySelectorAll('[name="merge-mode"]')) radio.addEventListener('change', () => {
   if (!radio.checked) return;
   state.mode = radio.value;
+  clearReferenceBindings();
   const inline = state.mode === 'inline';
   $('#source-input-row').hidden = inline;
   $('#call-row').hidden = !inline;
@@ -490,6 +539,7 @@ function clearSource({resetSelection = false} = {}) {
   state.childBundle = null;
   state.bundle = state.parentBundle;
   $('#child-json').value = '';
+  clearReferenceBindings({keepMapping: !resetSelection});
   if (resetSelection) {
     state.selectionSourceId = '';
     state.selectedNodeIds.clear();
@@ -516,6 +566,7 @@ $('#clear').addEventListener('click', () => {
   state.plan = null;
   state.selectionSourceId = '';
   state.selectedNodeIds.clear();
+  clearReferenceBindings();
   $('#child-process-id').value = '';
   $('#destination-label').textContent = '接收新增节点：尚未读取。';
   setStatus($('#child-status'), '复制来源：尚未读取。');
@@ -555,10 +606,13 @@ $('#analyze').addEventListener('click', () => {
         {
           confirmSingle: $('#confirm-single').checked,
           ...(state.copyScope === 'selected' ? {selectedNodeIds: [...state.selectedNodeIds]} : {}),
+          referenceMapping: {...state.referenceMapping},
         },
       );
       renderPlan(plan);
-      announce(`合并预览已生成：${planTitle(plan)}，新增 ${plan.stats.inserted} 个节点。`, plan.status === 'blocked' ? 'warning' : 'success');
+      const missing = plan.referenceBindings?.filter(binding => !binding.targetId).length || 0;
+      announce(missing ? `还需选择 ${missing} 项数据引用对应关系，再重新生成预览。`
+        : `合并预览已生成：${planTitle(plan)}，新增 ${plan.stats.inserted} 个节点。`, plan.status === 'blocked' ? 'warning' : 'success');
       return;
     }
     const callId = $('#call-select').value;
@@ -661,17 +715,22 @@ $('#backup-export').addEventListener('click', async () => {
     setStatus($('#backup-status'), '已发起备份下载。', 'success');
   } catch (error) { setStatus($('#backup-status'), error.message, 'error'); }
 });
-for (const id of ['parent-json', 'child-json']) $(`#${id}`).addEventListener('input', invalidatePreview);
+for (const id of ['parent-json', 'child-json']) $(`#${id}`).addEventListener('input', () => {
+  clearReferenceBindings();
+  invalidatePreview();
+});
 $('#child-process-id').addEventListener('input', () => clearSource({resetSelection: true}));
 for (const radio of document.querySelectorAll('[name="copy-scope"]')) radio.addEventListener('change', () => {
   if (!radio.checked) return;
   state.copyScope = radio.value;
+  clearReferenceBindings();
   updateSelectionStatus();
   invalidatePreview();
 });
 $('#source-node-list').addEventListener('change', event => {
   const id = event.target.dataset.nodeId;
   if (!id || state.busy) return;
+  clearReferenceBindings();
   if (event.target.checked) state.selectedNodeIds.add(id);
   else state.selectedNodeIds.delete(id);
   updateSelectionStatus();
@@ -679,6 +738,7 @@ $('#source-node-list').addEventListener('change', event => {
 });
 for (const [button, all] of [['select-all-nodes', true], ['deselect-all-nodes', false]]) {
   $(`#${button}`).addEventListener('click', () => {
+    clearReferenceBindings();
     state.selectedNodeIds = all
       ? new Set([...document.querySelectorAll('#source-node-list input')].map(input => input.dataset.nodeId))
       : new Set();
@@ -690,7 +750,19 @@ $('#call-select').addEventListener('change', () => {
   if (state.mode === 'inline') clearSource();
   else invalidatePreview();
 });
-for (const id of ['target-select', 'confirm-single']) $(`#${id}`).addEventListener('change', invalidatePreview);
+$('#reference-mapping-list').addEventListener('change', event => {
+  const id = event.target.dataset.sourceId;
+  if (!id || state.busy) return;
+  if (event.target.value) state.referenceMapping[id] = event.target.value;
+  else delete state.referenceMapping[id];
+  invalidatePreview();
+  setStatus($('#input-status'), '数据引用对应关系已修改，请重新生成预览并确认。', 'warning');
+});
+$('#target-select').addEventListener('change', () => {
+  clearReferenceBindings();
+  invalidatePreview();
+});
+$('#confirm-single').addEventListener('change', invalidatePreview);
 chrome.tabs.onActivated.addListener(() => readCurrentPage());
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (tabId === state.context?.tabId && (change.url || change.status === 'complete')) readCurrentPage();

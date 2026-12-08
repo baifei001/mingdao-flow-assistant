@@ -182,11 +182,146 @@ test('omitted unsupported nodes do not prevent copying independent supported nod
   assert.deepEqual(plan.insertedNodes.map(node => node.oldId), ['update']);
 });
 
-test('partial selection does not bypass the existing branch restriction', () => {
+test('copying main-chain nodes does not copy unrelated branches', () => {
   const bundle = selectionBundle();
   Object.assign(bundle.flows.child.nodes.middle, {typeId: 1, flowIds: ['arm']});
   bundle.flows.child.nodes.arm = {id: 'arm', typeId: 2, name: '条件路径', nextId: 'update'};
   const plan = planInsertAfter(bundle, 'parent', 'child', 'source', {selectedNodeIds: ['update']});
+  assert.equal(plan.status, 'candidate');
+  assert.deepEqual(plan.insertedNodes.map(node => node.oldId), ['update']);
+});
+
+test('copying branch containers or nodes inside an arm still requires branch support', () => {
+  const bundle = selectionBundle();
+  Object.assign(bundle.flows.child.nodes.middle, {typeId: 1, flowIds: ['arm']});
+  bundle.flows.child.nodes.arm = {id: 'arm', typeId: 2, name: '条件路径', nextId: 'inside'};
+  bundle.flows.child.nodes.inside = {id: 'inside', typeId: 6, name: '分支动作', nextId: 'update'};
+  for (const selectedNodeIds of [['middle'], ['inside']]) {
+    const plan = planInsertAfter(bundle, 'parent', 'child', 'source', {selectedNodeIds});
+    assert.equal(plan.status, 'blocked');
+    assert.ok(plan.issues.some(issue => issue.code === 'branch_insertion_not_supported'));
+  }
+});
+
+function batchBundle() {
+  const bundle = selectionBundle();
+  Object.assign(bundle.flows.parent.nodes['p-start'], {appId: 'headerSheet', appType: 1});
+  Object.assign(bundle.flows.parent.nodes.source, {typeId: 13, appId: 'lineSheet', appType: 1, actionId: '401'});
+  Object.assign(bundle.flows.child.nodes.startChild, {appId: 'headerSheet', appType: 1});
+  Object.assign(bundle.flows.child.nodes.query, {appId: 'lineSheet', appType: 1, actionId: '401'});
+  Object.assign(bundle.flows.child.nodes.update, {
+    appId: 'outputSheet', appType: 1, actionId: '1', selectNodeId: 'query',
+    fields: [{fieldId: 'qty', nodeId: 'query', sureNodeId: 'query', nodeTypeId: 13, nodeAppId: 'lineSheet', fieldValueId: 'quantity'}],
+  });
+  return bundle;
+}
+
+test('a selected batch action uses the matching upstream query instead of the workflow start', () => {
+  const bundle = batchBundle();
+  const plan = planInsertAfter(bundle, 'parent', 'child', 'source', {selectedNodeIds: ['update']});
+  assert.equal(plan.status, 'candidate');
+  assert.equal(plan.sourceBinding.sourceNodeId, 'query');
+  assert.equal(plan.sourceBinding.targetNodeId, 'source');
+  assert.equal(plan.sourceBinding.cardinality, 'many');
+  assert.equal(plan.nodeMapping.startChild, undefined);
+  assert.equal(plan.nodeMapping.query, 'source');
+  assert.equal(plan.insertedNodes[0].config.selectNodeId, 'source');
+  assert.equal(plan.insertedNodes[0].config.fields[0].nodeId, 'source');
+  assert.equal(plan.insertedNodes[0].config.fields[0].sureNodeId, 'source');
+});
+
+test('query binding requires the same worksheet, type and cardinality', () => {
+  for (const changes of [
+    {appId: 'otherSheet'}, {appType: 6}, {typeId: 7}, {appId: ''},
+  ]) {
+    const bundle = batchBundle();
+    Object.assign(bundle.flows.parent.nodes.source, changes);
+    const plan = planInsertAfter(bundle, 'parent', 'child', 'source', {selectedNodeIds: ['update']});
+    assert.notEqual(plan.status, 'candidate');
+    assert.notEqual(plan.nodeMapping.query, 'source');
+  }
+});
+
+test('other active start-record references require a separate explicit binding', () => {
+  const bundle = batchBundle();
+  bundle.flows.child.nodes.update.fields.push({
+    fieldId: 'header', nodeId: 'startChild', sureNodeId: 'startChild', fieldValueId: 'rowid', nodeTypeId: 0,
+  });
+  const unbound = planInsertAfter(bundle, 'parent', 'child', 'source', {selectedNodeIds: ['update']});
+  assert.equal(unbound.status, 'blocked');
+  assert.ok(unbound.referenceBindings.some(binding => binding.sourceId === 'startChild'
+    && binding.candidates.some(node => node.id === 'p-start')));
+  const bound = planInsertAfter(bundle, 'parent', 'child', 'source', {
+    selectedNodeIds: ['update'], referenceMapping: {startChild: 'p-start'},
+  });
+  assert.equal(bound.status, 'candidate');
+  assert.equal(bound.insertedNodes[0].config.fields[1].nodeId, 'p-start');
+  assert.equal(bound.insertedNodes[0].config.selectNodeId, 'source');
+});
+
+test('presentation catalogs and inactive field residues do not create data dependencies', () => {
+  const bundle = batchBundle();
+  const node = bundle.flows.child.nodes.update;
+  node.controls = [{flowNodeAppDtos: [{nodeId: 'middle'}]}];
+  node.batchNodes = [{nodeId: 'middle'}];
+  node.flowNodeList = [{nodeId: 'middle'}];
+  node.selectNodeObj = {nodeId: 'middle'};
+  node.fields.push({
+    fieldId: 'unused', fieldValue: '', fieldValueId: '', fieldValueType: '',
+    fieldValueDefault: '', custom: false, isClear: false, sourceType: null,
+    nodeId: 'middle', sureNodeId: 'middle',
+  });
+  const plan = planInsertAfter(bundle, 'parent', 'child', 'source', {selectedNodeIds: ['update']});
+  assert.equal(plan.status, 'candidate');
+  assert.equal(plan.insertedNodes[0].config.controls, undefined);
+  assert.equal(plan.insertedNodes[0].config.fields[1].nodeId, '');
+  assert.equal(plan.insertedNodes[0].config.fields[0].fieldValueId, 'quantity');
+});
+
+test('explicit bindings reject forward nodes, wrong worksheets and selected-node overrides', () => {
+  for (const referenceMapping of [
+    {startChild: 'after'}, {query: 'p-start'}, {update: 'source'}, {missing: 'p-start'},
+  ]) {
+    const bundle = batchBundle();
+    Object.assign(bundle.flows.parent.nodes.after, {typeId: 7, appId: 'headerSheet', appType: 1});
+    const plan = planInsertAfter(bundle, 'parent', 'child', 'source', {selectedNodeIds: ['update'], referenceMapping});
+    assert.equal(plan.status, 'blocked');
+  }
+});
+
+test('a single header reference can bind to an earlier related-record lookup', () => {
+  const bundle = batchBundle();
+  bundle.flows.parent.nodes['p-start'].nextId = 'headerLookup';
+  bundle.flows.parent.nodes.headerLookup = {
+    id: 'headerLookup', typeId: 6, actionId: '20', name: '接收流程主单',
+    appId: 'headerSheet', appType: 1, nextId: 'source',
+  };
+  bundle.flows.child.nodes.update.fields.push({
+    fieldId: 'header', nodeId: 'startChild', nodeName: '旧开始', nodeTypeId: 0,
+    nodeActionId: '402', nodeAppId: 'headerSheet', fieldValueId: 'rowid',
+  });
+  const plan = planInsertAfter(bundle, 'parent', 'child', 'source', {
+    selectedNodeIds: ['update'], referenceMapping: {startChild: 'headerLookup'},
+  });
+  assert.equal(plan.status, 'candidate');
+  const field = plan.insertedNodes[0].config.fields[1];
+  assert.equal(field.nodeId, 'headerLookup');
+  assert.equal(field.nodeTypeId, 6);
+  assert.equal(field.nodeActionId, '20');
+  assert.equal(field.nodeName, '接收流程主单');
+});
+
+test('batch-created records are never treated as a single-record header binding', () => {
+  const bundle = batchBundle();
+  bundle.flows.parent.nodes['p-start'].nextId = 'batchHeader';
+  bundle.flows.parent.nodes.batchHeader = {
+    id: 'batchHeader', typeId: 6, actionId: '1', selectNodeId: 'p-start',
+    appId: 'headerSheet', appType: 1, nextId: 'source',
+  };
+  bundle.flows.child.nodes.update.fields.push({fieldId: 'header', nodeId: 'startChild', fieldValueId: 'rowid'});
+  const plan = planInsertAfter(bundle, 'parent', 'child', 'source', {
+    selectedNodeIds: ['update'], referenceMapping: {startChild: 'batchHeader'},
+  });
   assert.equal(plan.status, 'blocked');
-  assert.ok(plan.issues.some(issue => issue.code === 'branch_insertion_not_supported'));
+  assert.ok(plan.issues.some(issue => issue.code === 'invalid_binding'));
 });

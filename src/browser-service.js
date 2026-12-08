@@ -2,6 +2,7 @@ import {hapPageOperation} from './page-api.js';
 import {isHelper, normalizeBundle, parseEditorUrl, typeOf, unwrap} from './graph.js';
 import {planInsertAfter, redact} from './planner.js';
 import {validateWriteRequest, writeConfigForNode} from './write-executor.js';
+import {recordCardinality, sameRecordSource, sameWorksheet} from './copy-context.js';
 
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
@@ -122,18 +123,22 @@ export function createBrowserService(api) {
       const fresh = planInsertAfter(bundle, plan.parentId, plan.childId, plan.insertion.targetId, {
         confirmSingle: options.confirmSingle === true,
         ...(plan.selection?.mode === 'selected' ? {selectedNodeIds: plan.selection.nodeIds} : {}),
+        referenceMapping: plan.referenceMapping || {},
       });
       const comparable = candidate => ({
         status: candidate.status, insertion: candidate.insertion,
         selection: candidate.selection || {mode: 'all'},
+        sourceBinding: candidate.sourceBinding, referenceMapping: candidate.referenceMapping || {},
         nodes: candidate.insertedNodes, patches: candidate.parentPatches, before: candidate.before,
       });
       if (JSON.stringify(canonical(comparable(plan))) !== JSON.stringify(canonical(comparable(fresh)))) {
         throw new Error('流程或方案已发生变化，请重新读取来源和目标流程并生成预览。');
       }
       const target = parentBundle.flows[plan.parentId].nodes[plan.insertion.targetId];
-      const source = childBundle.flows[plan.childId].nodes[childBundle.flows[plan.childId].startId];
-      if (!source.appId || target.appId !== source.appId || Number(target.appType) !== Number(source.appType)) {
+      const source = childBundle.flows[plan.childId].nodes[fresh.sourceBinding.sourceNodeId];
+      const confirmedSingle = options.confirmSingle === true && recordCardinality(source) === 'single'
+        && !recordCardinality(target) && sameWorksheet(source, target);
+      if (!sameRecordSource(source, target) && !confirmedSingle) {
         throw new Error('来源与目标的数据源无法确认一致，当前版本不写入。');
       }
       // Validate all configurations before the first mutating request.
