@@ -60,7 +60,8 @@
               <option value="">先读取接收流程</option>
             </select>
           </label>
-          <button id="read-child" class="button secondary" type="button" disabled>读取要复制的流程</button>
+          <button id="read-child" class="button secondary" type="button" aria-describedby="read-child-hint" disabled>读取要复制的流程</button>
+          <div id="read-child-hint" class="field-note" role="status" aria-live="polite">请先填写来源流程的 ID 或链接。</div>
           <div id="child-status" class="status neutral">复制来源：尚未读取。</div>
           <div id="copy-range" hidden>
             <fieldset class="copy-range-options">

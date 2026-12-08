@@ -3,7 +3,7 @@ import {extensionRequest, workflowId} from './src/browser-client.js';
 import {writablePlanError} from './src/browser-service.js';
 import {planInline, planInsertAfter} from './src/planner.js';
 import {parseSnapshotText, serializePlan} from './src/io.js';
-import {planTitle, retainSelection} from './src/ui-state.js';
+import {planTitle, retainSelection, sourceReadState} from './src/ui-state.js';
 
 const $ = selector => document.querySelector(selector);
 const state = {
@@ -155,8 +155,15 @@ function updateControls() {
   $('#connect-site').disabled ||= !state.context;
   $('#read-current').disabled ||= !state.connected;
   $('#write-check').disabled ||= !state.connected;
-  $('#read-child').disabled ||= !state.connected || !state.parentBundle;
-  if (state.mode === 'inline') $('#read-child').disabled ||= !$('#call-select').value;
+  const sourceRead = sourceReadState({
+    busy: state.busy, hasContext: !!state.context, connected: state.connected,
+    mode: state.mode, hasParent: !!state.parentBundle, hasCall: !!$('#call-select').value,
+    sourceValue: $('#child-process-id').value,
+  });
+  $('#read-child').disabled = sourceRead.disabled;
+  $('#read-child').title = sourceRead.hint;
+  $('#read-child-hint').textContent = sourceRead.hint;
+  $('#read-child-hint').hidden = !sourceRead.hint;
   $('#export').disabled ||= !state.plan;
   $('#backup-export').disabled ||= !$('#backup-select').value;
   $('#write').disabled = state.busy || state.consumed || !state.connected
@@ -265,35 +272,28 @@ async function readCurrentFlow() {
   try {
     if (!state.connected) throw new Error('请先连接当前 HAP 站点。');
     state.parentBundle = null;
-    state.childBundle = null;
     state.bundle = null;
-    state.selectionSourceId = '';
-    state.selectedNodeIds.clear();
     $('#parent-json').value = '';
-    $('#child-json').value = '';
     $('#destination-label').textContent = '正在读取接收流程…';
-    setStatus($('#child-status'), '复制来源：尚未读取。');
     renderSourceNodes();
     invalidatePreview();
     const raw = await readWithProgress(state.context.processId, '接收流程');
     const bundle = parseSnapshotText(JSON.stringify(raw), '读取的流程配置');
     state.parentBundle = bundle;
-    state.childBundle = null;
-    state.bundle = bundle;
+    state.bundle = mergeBundles(bundle, state.childBundle);
     state.plan = null;
     $('#parent-json').value = JSON.stringify(raw, null, 2);
-    $('#child-json').value = '';
-    $('#child-process-id').value = '';
     $('#result').hidden = true;
     renderCalls();
     renderTargets();
     renderSourceNodes();
     const flow = bundle.flows[bundle.parentId];
-    setStatus($('#input-status'), `接收流程“${flow.name}”已读取，请继续选择复制来源。`, 'success');
+    setStatus($('#input-status'), `接收流程“${flow.name}”已读取，${state.childBundle ? '已保留复制来源和勾选，请选择插入位置。' : '请继续选择复制来源。'}`, 'success');
     $('#destination-label').textContent = `将被修改：${flow.name} · ${flow.id}`;
-    setStatus($('#child-status'), '复制来源：尚未读取。');
+    if (!state.childBundle) setStatus($('#child-status'), '复制来源：尚未读取。');
     announce(`接收流程“${flow.name}”已读取，${Object.keys(flow.nodes).length} 个节点 · 用时 ${((performance.now() - started) / 1000).toFixed(1)} 秒。`, 'success');
   } catch (error) {
+    $('#destination-label').textContent = '接收流程读取失败，请重试。';
     setStatus($('#input-status'), error.message, 'error');
     announce(`读取当前流程失败：${error.message}`, 'error');
   } finally {
@@ -302,28 +302,36 @@ async function readCurrentFlow() {
 }
 
 async function readChildFlow() {
+  if (state.busy) return;
   const button = $('#read-child');
-  setBusy(button, true, '读取中…');
   const started = performance.now();
   try {
-    if (!state.connected || !state.parentBundle) throw new Error('请先读取当前页面的接收流程。');
-    const selectedCall = listCalls(state.parentBundle.flows[state.parentBundle.parentId]).find(call => call.id === $('#call-select').value);
+    if (!state.context) throw new Error('请先打开 HAP 流程设计器，并点击“检查页面”。');
+    if (state.mode === 'inline' && !state.parentBundle) throw new Error('请先读取第 1 步的接收流程。');
+    const selectedCall = state.parentBundle
+      ? listCalls(state.parentBundle.flows[state.parentBundle.parentId]).find(call => call.id === $('#call-select').value)
+      : null;
     const processId = state.mode === 'inline'
       ? workflowId(selectedCall?.childId, state.context.origin)
       : workflowId($('#child-process-id').value, state.context.origin);
-    if (processId === state.parentBundle.parentId) throw new Error('复制来源与接收流程不能相同。');
+    if (processId === state.parentBundle?.parentId) throw new Error('复制来源与接收流程不能相同。');
     clearSource();
+    if (!state.connected) {
+      await connectSite();
+      if (!state.connected) throw new Error('站点尚未连接，请完成上方授权后重试。');
+    }
+    setBusy(button, true, '读取中…');
     const raw = await readWithProgress(processId, '复制来源');
     const childBundle = parseSnapshotText(JSON.stringify(raw), '读取的子流程配置');
     state.childBundle = childBundle;
-    state.bundle = mergeBundles(state.parentBundle, childBundle);
+    state.bundle = state.parentBundle ? mergeBundles(state.parentBundle, childBundle) : null;
     $('#child-json').value = JSON.stringify(raw, null, 2);
     $('#child-process-id').value = processId;
     renderCalls();
     renderTargets();
     renderSourceNodes();
     setStatus($('#child-status'), `复制来源：${childBundle.flows[childBundle.parentId]?.name || processId} · ${processId}（原流程保留）`, 'success');
-    setStatus($('#input-status'), '两条流程已读取，请核对下面的复制方向。', 'success');
+    setStatus($('#input-status'), state.parentBundle ? '两条流程已读取，请核对下面的复制方向。' : '来源已读取，请读取第 1 步的接收流程，再选择插入位置。', 'success');
     const child = childBundle.flows[childBundle.parentId];
     announce(`复制来源“${child?.name || processId}”已读取，${Object.keys(child?.nodes || {}).length} 个节点 · 用时 ${((performance.now() - started) / 1000).toFixed(1)} 秒。`, 'success');
   } catch (error) {
@@ -528,6 +536,7 @@ $('#analyze').addEventListener('click', () => {
   setBusy(button, true, '生成中…');
   announce('正在生成合并预览…');
   try {
+    if (!$('#parent-json').value.trim()) throw new Error('请先读取第 1 步的接收流程，再生成插入预览。');
     readInputs();
     const targetId = $('#target-select').value;
     if (state.mode === 'insert') {
