@@ -12,7 +12,7 @@
         <div>
           <p class="eyebrow">分析与确认工具</p>
           <h1>流程合并助手</h1>
-          <p class="lede">将来源流程的节点插入目标流程。</p>
+          <p class="lede">复制来源节点，写入接收流程草稿。</p>
         </div>
         <span class="read-only">写入需确认</span>
       </header>
@@ -35,72 +35,82 @@
       </section>
 
       <section class="surface">
+        <fieldset class="mode-switch">
+          <legend>本次操作</legend>
+          <label><input type="radio" name="merge-mode" value="insert" checked>复制其他流程的节点</label>
+          <label><input type="radio" name="merge-mode" value="inline">展开已有子流程调用（仅预览）</label>
+        </fieldset>
         <div class="section-heading">
           <div>
-            <h2>目标流程（接收节点）</h2>
-            <p id="destination-label">尚未读取目标流程。</p>
+            <h2>1. 要修改的流程</h2>
+            <p id="destination-label">接收新增节点：尚未读取。</p>
           </div>
           <button id="load-sample" class="button ghost" type="button">载入示例</button>
         </div>
-        <button id="read-current" class="button primary" type="button" disabled>读取当前目标流程</button>
+        <button id="read-current" class="button primary" type="button" disabled>读取接收流程（当前页面）</button>
         <div class="cross-flow-grid">
-          <label class="field compact">
-            <span>来源流程（提供节点）</span>
-            <input id="child-process-id" type="text" spellcheck="false" placeholder="粘贴流程设计器链接或流程 ID">
+          <h2 id="source-heading">2. 从哪个流程复制</h2>
+          <label id="source-input-row" class="field compact">
+            <span>提供节点的流程链接或 ID</span>
+            <input id="child-process-id" type="text" spellcheck="false" placeholder="粘贴要复制的来源流程链接或 ID">
           </label>
-          <button id="read-child" class="button secondary" type="button" disabled>读取来源流程</button>
-          <label class="field compact">
-            <span>插入位置（这个节点之后）</span>
-            <select id="target-select" disabled>
-              <option>先读取目标流程</option>
+          <label id="call-row" class="field compact" hidden>
+            <span>接收流程中要展开的调用</span>
+            <select id="call-select" disabled>
+              <option value="">先读取接收流程</option>
             </select>
           </label>
+          <button id="read-child" class="button secondary" type="button" disabled>读取要复制的流程</button>
+          <div id="child-status" class="status neutral">复制来源：尚未读取。</div>
+          <div id="target-row">
+            <h2>3. 插到接收流程的哪里</h2>
+            <label class="field compact">
+            <span>在接收流程的这个节点之后插入</span>
+            <select id="target-select" disabled>
+              <option value="">先读取接收流程</option>
+            </select>
+            </label>
+          </div>
         </div>
-        <div id="child-status" class="status neutral">尚未读取来源流程。</div>
+        <p id="transfer-direction" class="transfer-direction" role="status" aria-live="polite">接收流程：未读取 · 复制来源：未读取 · 插入位置：未选择</p>
         <details class="snapshot-details">
           <summary>流程快照与手工导入</summary>
         <label class="field">
-          <span>目标流程快照</span>
+          <span>接收流程快照（将被修改）</span>
           <textarea id="parent-json" rows="8" spellcheck="false" placeholder='{"id":"...","startEventId":"...","flowNodeMap":{...}}'></textarea>
         </label>
         <label class="field">
-          <span>来源流程快照（可选）</span>
-          <textarea id="child-json" rows="8" spellcheck="false" placeholder="如果父流程快照已包含子流程，可留空。"></textarea>
+          <span>复制来源快照（保留原流程）</span>
+          <textarea id="child-json" rows="8" spellcheck="false" placeholder="粘贴提供节点的流程快照。"></textarea>
         </label>
         </details>
         <div class="form-row">
-          <label class="field compact">
-            <span>目标中已有的子流程调用（预览）</span>
-            <select id="call-select" disabled>
-              <option>先导入父流程</option>
-            </select>
-          </label>
           <label class="check-field">
             <input id="confirm-single" type="checkbox">
             <span>我确认数据源业务上始终是单条记录</span>
           </label>
         </div>
         <div class="actions">
-          <button id="analyze" class="button primary" type="button">生成合并预览</button>
+          <button id="analyze" class="button primary" type="button">预览插入结果</button>
           <button id="clear" class="button secondary" type="button">清空</button>
         </div>
-        <div id="input-status" class="status neutral">等待导入配置。</div>
+        <div id="input-status" class="status neutral">尚未读取接收流程。</div>
       </section>
 
       <section id="result" class="surface result-surface" hidden>
         <div class="result-header">
           <div>
-            <p class="eyebrow">目标流程写入预览</p>
+            <p class="eyebrow">确认复制方向和插入位置</p>
             <h2 id="result-title">合并预览</h2>
           </div>
           <div class="result-actions">
             <button id="export" class="button secondary" type="button" disabled>下载 JSON</button>
-            <button id="write" class="button danger" type="button" disabled>写入原流程</button>
+            <button id="write" class="button danger" type="button" disabled>写入接收流程草稿</button>
           </div>
         </div>
         <label id="write-confirm-row" class="write-confirm" hidden>
           <input id="confirm-write" type="checkbox">
-          <span id="write-confirm-label">我确认将这些节点写入目标流程草稿。</span>
+          <span id="write-confirm-label">我确认将来源节点写入接收流程草稿。</span>
         </label>
         <div id="write-status" class="status neutral">写入功能仅对无阻塞候选方案开放。</div>
         <div id="summary" class="summary-grid"></div>

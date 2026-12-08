@@ -11,7 +11,7 @@ const childStart = '444444444444444444444444';
 const queryId = '555555555555555555555555';
 const nextId = '666666666666666666666666';
 const origin = 'https://www.mingdao.com';
-function fixture({granted = true, moved = false, mutate = false, failSave = false, failBackup = false, dropConditions = false} = {}) {
+function fixture({granted = true, moved = false, mutate = false, failSave = false, failBackup = false, dropConditions = false, detailRequest} = {}) {
   const records = {
     [parentId]: {id: parentId, name: '目标流程', startEventId: startId, flowNodeMap: {
       [startId]: {id: startId, typeId: 0, name: '开始', appType: 1, appId: 'orders', nextId},
@@ -45,7 +45,10 @@ function fixture({granted = true, moved = false, mutate = false, failSave = fals
       let data;
       if (request.action === 'probe') data = {origin};
       else if (request.action === 'process' || request.action === 'structure') data = structuredClone(records[request.processId]);
-      else if (request.action === 'detail') data = structuredClone(records[request.processId].flowNodeMap[request.payload.nodeId]);
+      else if (request.action === 'detail') {
+        await detailRequest?.(request);
+        data = structuredClone(records[request.processId].flowNodeMap[request.payload.nodeId]);
+      }
       else if (mutate && request.action === 'add') {
         assert.ok(Object.keys(stored).some(key => key.startsWith('backup:')), 'backup must precede mutation');
         const map = records[request.processId].flowNodeMap;
@@ -83,6 +86,51 @@ test('browser-only reader merges full node detail and returns a source snapshot'
   assert.equal(normalized.flows[childId].nodes[queryId].filters[0].conditions[0][0].filedId, 'order');
   assert.ok(result.revision);
   assert.equal(result.siteOrigin, origin);
+});
+
+test('reading one flow does not fetch unselected child flows', async () => {
+  const f = fixture();
+  Object.assign(f.records[parentId].flowNodeMap[nextId], {typeId: 16, subProcessId: childId});
+  const result = await f.service.readBundle(f.context, parentId);
+  assert.deepEqual(result.processes.map(process => process.id), [parentId]);
+  assert.equal(f.requests.some(request => request.processId === childId), false);
+  assert.equal(normalizeBundle(result).flows[parentId].nodes[nextId].subProcessId, childId);
+});
+
+test('a completed detail request frees its slot while other requests are slow', async () => {
+  let releaseSlow;
+  const slow = new Promise(resolve => { releaseSlow = resolve; });
+  const started = [];
+  const f = fixture({detailRequest: async request => {
+    started.push(request.payload.nodeId);
+    if (request.payload.nodeId === nextId) await slow;
+  }});
+  const fourthId = '888888888888888888888888';
+  const fifthId = '999999999999999999999999';
+  f.records[parentId].flowNodeMap[fourthId] = {id: fourthId, typeId: 6, nextId: fifthId};
+  f.records[parentId].flowNodeMap[fifthId] = {id: fifthId, typeId: 6, nextId: '99'};
+  const reading = f.service.readBundle(f.context, parentId);
+  await new Promise(resolve => setImmediate(resolve));
+  const scheduledBeforeSlowCompleted = started.includes(fifthId);
+  releaseSlow();
+  await reading;
+  assert.equal(scheduledBeforeSlowCompleted, true, 'a slow request must not hold up the next detail');
+});
+
+test('reading reports node progress before the final snapshot is ready', async () => {
+  let releaseSlow;
+  const slow = new Promise(resolve => { releaseSlow = resolve; });
+  const f = fixture({detailRequest: async request => {
+    if (request.payload.nodeId === nextId) await slow;
+  }});
+  const progress = [];
+  const reading = f.service.readBundle(f.context, parentId, value => progress.push(value));
+  await new Promise(resolve => setImmediate(resolve));
+  const partial = progress.some(value => value.phase === 'details' && value.completed === 1 && value.total === 2);
+  releaseSlow();
+  await reading;
+  assert.equal(partial, true, 'show completed nodes while a remaining node is still loading');
+  assert.equal(progress.at(-1).phase, 'complete');
 });
 
 test('rejects unconfirmed and unsupported writes before backups or mutations', async () => {

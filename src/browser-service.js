@@ -1,5 +1,5 @@
 import {hapPageOperation} from './page-api.js';
-import {innerId, isHelper, normalizeBundle, parseEditorUrl, typeOf, unwrap} from './graph.js';
+import {isHelper, normalizeBundle, parseEditorUrl, typeOf, unwrap} from './graph.js';
 import {planInsertAfter, redact} from './planner.js';
 import {validateWriteRequest, writeConfigForNode} from './write-executor.js';
 
@@ -18,7 +18,7 @@ async function revision(value) {
 }
 
 export function writablePlanError(plan) {
-  if (plan?.kind !== 'mingdao-cross-flow-insert-plan') return '已有调用展开暂支持预览；请选择“从另一个流程插入”后写入。';
+  if (plan?.kind !== 'mingdao-cross-flow-insert-plan') return '已有调用展开仅支持预览；需要新增节点时，请选择“复制其他流程的节点”。';
   if (plan.status !== 'candidate') return '方案仍有阻塞或待确认项。';
   if (plan.insertedNodes?.some(node => ![6, 13].includes(node.type) || node.config?.flowIds?.length)) {
     return '当前浏览器写入支持普通数据节点和多条查询单链；分支及其他类型暂不写入。';
@@ -55,7 +55,8 @@ export function createBrowserService(api) {
     return response.data;
   }
 
-  async function readFlow(context, id) {
+  async function readFlow(context, id, onProgress = () => {}) {
+    onProgress({phase: 'structure', processId: id, completed: 0, total: 0});
     const [process, structure] = await Promise.all([
       call(context, 'process', id), call(context, 'structure', id),
     ]);
@@ -63,42 +64,36 @@ export function createBrowserService(api) {
     const flow = normalizeBundle(wrapper).flows[id];
     const nodes = Object.values(flow.nodes).filter(node => !isHelper(node) && typeOf(node) !== 1);
     if (nodes.length > 300) throw new Error('流程超过 300 个业务节点，当前版本不读取。');
-    for (let offset = 0; offset < nodes.length; offset += 3) {
-      await Promise.all(nodes.slice(offset, offset + 3).map(async node => {
-        const detail = unwrap(await call(context, 'detail', id, {nodeId: node.id, flowNodeType: typeOf(node)}));
-        if (!detail || typeof detail !== 'object' || Array.isArray(detail)) throw new Error(`无法读取节点“${node.name || node.id}”的完整配置。`);
-        wrapper.details[node.id] = detail;
-      }));
-    }
+    let cursor = 0;
+    let completed = 0;
+    let failed = false;
+    onProgress({phase: 'details', processId: id, name: flow.name, completed, total: nodes.length});
+    const worker = async () => {
+      while (!failed && cursor < nodes.length) {
+        const node = nodes[cursor++];
+        try {
+          const detail = unwrap(await call(context, 'detail', id, {nodeId: node.id, flowNodeType: typeOf(node)}));
+          if (!detail || typeof detail !== 'object' || Array.isArray(detail)) throw new Error(`无法读取节点“${node.name || node.id}”的完整配置。`);
+          wrapper.details[node.id] = detail;
+          onProgress({phase: 'details', processId: id, name: flow.name, completed: ++completed, total: nodes.length});
+        } catch (error) {
+          failed = true;
+          throw error;
+        }
+      }
+    };
+    const results = await Promise.allSettled(Array.from({length: Math.min(3, nodes.length)}, worker));
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
     return wrapper;
   }
 
-  async function readBundle(context, parentId) {
+  async function readBundle(context, parentId, onProgress = () => {}) {
     if (!/^[a-f\d]{24}$/i.test(parentId || '')) throw new Error('请填写有效的流程 ID 或流程链接。');
-    const processes = [];
-    const warnings = [];
-    const seen = new Set();
-    const queue = [parentId];
-    while (queue.length && seen.size < 30) {
-      const id = queue.shift();
-      if (seen.has(id)) continue;
-      seen.add(id);
-      try {
-        const wrapper = await readFlow(context, id);
-        processes.push(wrapper);
-        const flow = normalizeBundle(wrapper).flows[id];
-        for (const node of Object.values(flow.nodes)) {
-          const child = innerId(node);
-          if (/^[a-f\d]{24}$/i.test(child || '') && !seen.has(child)) queue.push(child);
-        }
-      } catch (error) {
-        if (id === parentId) throw error;
-        warnings.push({processId: id, message: error.message});
-      }
-    }
-    if (queue.length) warnings.push({message: '超过 30 条关联流程，已停止递归读取。'});
-    const bundle = {parentId, processes, warnings, siteOrigin: context.origin};
+    const wrapper = await readFlow(context, parentId, onProgress);
+    const bundle = {parentId, processes: [wrapper], warnings: [], siteOrigin: context.origin};
     bundle.revision = await revision(bundle);
+    onProgress({phase: 'complete', processId: parentId});
     return bundle;
   }
 

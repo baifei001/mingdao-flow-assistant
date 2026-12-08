@@ -16,7 +16,11 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       case 'CONNECT':
         return service.connect(message.context);
       case 'READ':
-        return service.readBundle(message.context, message.processId);
+        return service.readBundle(message.context, message.processId, progress => {
+          if (message.requestId) chrome.runtime.sendMessage({
+            type: 'READ_PROGRESS', requestId: message.requestId, progress,
+          }).catch(() => {});
+        });
       case 'WRITE':
         return service.write(message.context, message.plan, message.confirmation, message.options);
       case 'CHECK_WRITE':

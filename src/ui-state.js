@@ -4,7 +4,7 @@ export function retainSelection(values, preferred) {
 
 export function planTitle(plan) {
   if (plan?.kind === 'mingdao-cross-flow-insert-plan') {
-    return `目标：${plan.parentName} · 来源：${plan.childName} · 插入：${plan.insertion?.targetName || '目标节点'}之后`;
+    return `从“${plan.childName}”复制 → 插入“${plan.parentName}”的“${plan.insertion?.targetName || '所选节点'}”之后`;
   }
-  return `目标：${plan?.parentName || '流程'} · 展开：${plan?.callName || plan?.childName || '合并预览'}`;
+  return `在“${plan?.parentName || '接收流程'}”中展开“${plan?.callName || plan?.childName || '子流程调用'}”（仅预览）`;
 }

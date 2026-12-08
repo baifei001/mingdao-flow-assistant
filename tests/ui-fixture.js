@@ -19,10 +19,20 @@ const flows = {
       prveId: childStart, nextId: '99', fields: [], sorts: [], selectNodeId: '', specialNode: {execute: true}},
   }},
 };
+if (new URLSearchParams(location.search).has('calls')) {
+  const callId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+  flows[parentId].flowNodeMap[nextId].nextId = callId;
+  flows[parentId].flowNodeMap[callId] = {
+    id: callId, typeId: 16, name: '调用订单处理', subProcessId: childId,
+    selectNodeId: startId, nextExecute: true, prveId: nextId, nextId: '99',
+  };
+}
 let granted = false;
 let firstDenial = new URLSearchParams(location.search).has('deny');
 const data = {};
 const event = () => ({addListener() {}});
+const progressListeners = new Set();
+const detailDelay = Number(new URLSearchParams(location.search).get('delay')) || 0;
 const api = {
   permissions: {
     contains: async () => granted,
@@ -48,7 +58,10 @@ const api = {
     let value;
     if (request.action === 'probe') value = {origin};
     else if (request.action === 'structure' || request.action === 'process') value = flows[request.processId];
-    else if (request.action === 'detail') value = flows[request.processId].flowNodeMap[request.payload.nodeId];
+    else if (request.action === 'detail') {
+      if (detailDelay) await new Promise(resolve => setTimeout(resolve, detailDelay));
+      value = flows[request.processId].flowNodeMap[request.payload.nodeId];
+    }
     else if (request.action === 'add') {
       const map = flows[request.processId].flowNodeMap;
       const id = '777777777777777777777777';
@@ -66,12 +79,21 @@ const api = {
 };
 const service = createBrowserService(api);
 api.runtime = {
+  id: 'fixture-extension',
   getURL: file => `/${file}`,
+  onMessage: {
+    addListener: listener => progressListeners.add(listener),
+    removeListener: listener => progressListeners.delete(listener),
+  },
   sendMessage: async message => {
     try {
       let result;
       if (message.type === 'CONNECT') result = await service.connect(message.context);
-      if (message.type === 'READ') result = await service.readBundle(message.context, message.processId);
+      if (message.type === 'READ') result = await service.readBundle(message.context, message.processId, progress => {
+        for (const listener of progressListeners) listener({
+          type: 'READ_PROGRESS', requestId: message.requestId, progress,
+        }, {id: api.runtime.id});
+      });
       if (message.type === 'WRITE') result = await service.write(message.context, message.plan, message.confirmation, message.options);
       if (message.type === 'CHECK_WRITE') result = await service.checkLastWrite(message.context);
       if (message.type === 'BACKUP_LIST') result = Object.entries(data).filter(([key]) => key.startsWith('backup:')).map(([id, backup]) => ({id, ...backup}));

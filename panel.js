@@ -6,7 +6,7 @@ import {parseSnapshotText, serializePlan} from './src/io.js';
 import {planTitle, retainSelection} from './src/ui-state.js';
 
 const $ = selector => document.querySelector(selector);
-const state = {bundle: null, parentBundle: null, childBundle: null, plan: null, context: null, connected: false, busy: false, consumed: false};
+const state = {bundle: null, parentBundle: null, childBundle: null, plan: null, context: null, connected: false, busy: false, consumed: false, mode: 'insert'};
 
 const sampleParent = {
   parentId: 'parent',
@@ -54,6 +54,38 @@ function announce(message, tone = 'neutral') {
   target.textContent = `${timeLabel()} · ${message}`;
 }
 
+async function readWithProgress(processId, role) {
+  const started = performance.now();
+  let progress = {phase: 'structure'};
+  const showProgress = () => {
+    const elapsed = Math.floor((performance.now() - started) / 1000);
+    const detail = progress.phase === 'details'
+      ? `节点 ${progress.completed}/${progress.total}`
+      : progress.phase === 'complete' ? '整理读取结果' : '读取流程结构';
+    announce(`${role}${progress.name ? `“${progress.name}”` : ''}：${detail} · 已用 ${elapsed} 秒`);
+  };
+  showProgress();
+  const timer = setInterval(showProgress, 1000);
+  try {
+    return await extensionRequest('READ', {context: state.context, processId}, value => {
+      progress = value;
+      showProgress();
+    });
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+function renderDirection() {
+  const parent = state.parentBundle?.flows[state.parentBundle.parentId];
+  const call = parent && listCalls(parent).find(item => item.id === $('#call-select').value);
+  const child = state.childBundle?.flows[state.childBundle.parentId];
+  const target = parent?.nodes[$('#target-select').value];
+  $('#transfer-direction').textContent = state.mode === 'inline'
+    ? `在“${parent?.name || '未读取的接收流程'}”中展开“${call?.name || '未选择的子流程调用'}”（仅预览）。`
+    : `从“${child?.name || '未读取的复制来源'}”复制 → 插入“${parent?.name || '未读取的接收流程'}”的“${target?.name || '未选择的节点'}”之后。`;
+}
+
 function setBusy(button, busy, busyLabel) {
   if (!button) return;
   if (busy) {
@@ -76,16 +108,19 @@ function updateControls() {
   $('#read-current').disabled ||= !state.connected;
   $('#write-check').disabled ||= !state.connected;
   $('#read-child').disabled ||= !state.connected || !state.parentBundle;
+  if (state.mode === 'inline') $('#read-child').disabled ||= !$('#call-select').value;
   $('#export').disabled ||= !state.plan;
   $('#backup-export').disabled ||= !$('#backup-select').value;
   $('#write').disabled = state.busy || state.consumed || !state.connected
     || !state.plan || !!writablePlanError(state.plan) || !$('#confirm-write').checked;
   for (const id of ['parent-json', 'child-json', 'child-process-id', 'confirm-single', 'confirm-write']) $(`#${id}`).disabled = state.busy;
+  for (const radio of document.querySelectorAll('[name="merge-mode"]')) radio.disabled = state.busy;
   if (state.busy) { $('#target-select').disabled = true; $('#call-select').disabled = true; }
   else {
     $('#target-select').disabled = !state.parentBundle;
     $('#call-select').disabled = !state.bundle || !listCalls(state.bundle.flows[state.bundle.parentId]).length;
   }
+  renderDirection();
 }
 
 function invalidatePreview() {
@@ -118,11 +153,11 @@ function renderTargets() {
   const parent = state.parentBundle?.flows[state.parentBundle.parentId];
   const rows = parent ? walkFlow(parent).rows.filter(row => !isHelper(row.node)) : [];
   if (!rows.length) {
-    select.add(new Option('先读取目标流程', ''));
+    select.add(new Option('先读取接收流程', ''));
     select.disabled = true;
     return;
   }
-  select.add(new Option('请选择插入位置', ''));
+  select.add(new Option('请选择接收流程中的节点', ''));
   for (const row of rows) {
     select.add(new Option(`${row.node.name || row.id} · ${NODE_NAMES[typeOfNode(row.node)] || `类型 ${typeOfNode(row.node)}`}`, row.id));
   }
@@ -141,15 +176,17 @@ function mergeBundles(parentBundle, childBundle) {
 }
 
 function readInputs() {
-  const parentBundle = parseSnapshotText($('#parent-json').value, '父流程快照');
+  const parentBundle = parseSnapshotText($('#parent-json').value, '接收流程快照');
   const childText = $('#child-json').value.trim();
-  const childBundle = childText ? parseSnapshotText(childText, '子流程快照') : null;
+  const childBundle = childText ? parseSnapshotText(childText, '复制来源快照') : null;
   state.parentBundle = parentBundle;
   state.childBundle = childBundle;
   state.bundle = mergeBundles(parentBundle, childBundle);
   renderCalls();
   renderTargets();
-  setStatus($('#input-status'), `已读取 ${Object.keys(state.bundle.flows).length} 条流程，可以选择调用节点。`, 'success');
+  $('#destination-label').textContent = `将被修改：${parentBundle.flows[parentBundle.parentId].name} · ${parentBundle.parentId}`;
+  renderDirection();
+  setStatus($('#input-status'), '快照已读取，请核对复制方向和插入位置。', 'success');
 }
 
 async function connectSite() {
@@ -163,7 +200,7 @@ async function connectSite() {
     await extensionRequest('CONNECT', {context});
     state.connected = true;
     setStatus($('#connection-status'), `已连接 ${context.origin}，使用当前 HAP 登录状态。`, 'success');
-    announce('站点连接成功，可以读取目标流程。', 'success');
+    announce('站点连接成功，可以读取当前页面的接收流程。', 'success');
   } catch (error) {
     state.connected = false;
     setStatus($('#connection-status'), error.message, 'error');
@@ -174,11 +211,18 @@ async function connectSite() {
 async function readCurrentFlow() {
   const button = $('#read-current');
   setBusy(button, true, '读取中…');
-  announce('正在读取当前流程…');
+  const started = performance.now();
   try {
     if (!state.connected) throw new Error('请先连接当前 HAP 站点。');
+    state.parentBundle = null;
+    state.childBundle = null;
+    state.bundle = null;
+    $('#parent-json').value = '';
+    $('#child-json').value = '';
+    $('#destination-label').textContent = '正在读取接收流程…';
+    setStatus($('#child-status'), '复制来源：尚未读取。');
     invalidatePreview();
-    const raw = await extensionRequest('READ', {context: state.context, processId: state.context.processId});
+    const raw = await readWithProgress(state.context.processId, '接收流程');
     const bundle = parseSnapshotText(JSON.stringify(raw), '读取的流程配置');
     state.parentBundle = bundle;
     state.childBundle = null;
@@ -190,12 +234,11 @@ async function readCurrentFlow() {
     $('#result').hidden = true;
     renderCalls();
     renderTargets();
-    const warnings = raw.warnings?.length || 0;
-    setStatus($('#input-status'), `已自动读取 ${Object.keys(bundle.flows).length} 条流程${warnings ? `，${warnings} 条子流程读取需确认` : ''}。`, warnings ? 'warning' : 'success');
     const flow = bundle.flows[bundle.parentId];
-    $('#destination-label').textContent = `${flow.name} · ${flow.id}`;
-    setStatus($('#child-status'), '尚未读取来源流程。');
-    announce(`已读取目标：${flow.name}，${Object.keys(bundle.flows).length} 条流程、${Object.keys(flow.nodes).length} 个节点${warnings ? `，${warnings} 条警告` : ''}。`, warnings ? 'warning' : 'success');
+    setStatus($('#input-status'), `接收流程“${flow.name}”已读取，请继续选择复制来源。`, 'success');
+    $('#destination-label').textContent = `将被修改：${flow.name} · ${flow.id}`;
+    setStatus($('#child-status'), '复制来源：尚未读取。');
+    announce(`接收流程“${flow.name}”已读取，${Object.keys(flow.nodes).length} 个节点 · 用时 ${((performance.now() - started) / 1000).toFixed(1)} 秒。`, 'success');
   } catch (error) {
     setStatus($('#input-status'), error.message, 'error');
     announce(`读取当前流程失败：${error.message}`, 'error');
@@ -207,28 +250,27 @@ async function readCurrentFlow() {
 async function readChildFlow() {
   const button = $('#read-child');
   setBusy(button, true, '读取中…');
-  announce('正在读取来源流程…');
+  const started = performance.now();
   try {
-    if (!state.connected || !state.parentBundle) throw new Error('请先读取目标流程。');
-    const processId = workflowId($('#child-process-id').value, state.context.origin);
-    if (processId === state.parentBundle.parentId) throw new Error('来源流程与目标流程不能相同。');
-    invalidatePreview();
-    const raw = await extensionRequest('READ', {context: state.context, processId});
+    if (!state.connected || !state.parentBundle) throw new Error('请先读取当前页面的接收流程。');
+    const selectedCall = listCalls(state.parentBundle.flows[state.parentBundle.parentId]).find(call => call.id === $('#call-select').value);
+    const processId = state.mode === 'inline'
+      ? workflowId(selectedCall?.childId, state.context.origin)
+      : workflowId($('#child-process-id').value, state.context.origin);
+    if (processId === state.parentBundle.parentId) throw new Error('复制来源与接收流程不能相同。');
+    clearSource();
+    const raw = await readWithProgress(processId, '复制来源');
     const childBundle = parseSnapshotText(JSON.stringify(raw), '读取的子流程配置');
     state.childBundle = childBundle;
-    if (!state.parentBundle) {
-      const parentBundle = parseSnapshotText($('#parent-json').value, '父流程快照');
-      state.parentBundle = parentBundle;
-    }
     state.bundle = mergeBundles(state.parentBundle, childBundle);
     $('#child-json').value = JSON.stringify(raw, null, 2);
     $('#child-process-id').value = processId;
     renderCalls();
     renderTargets();
-    setStatus($('#child-status'), `来源：${childBundle.flows[childBundle.parentId]?.name || processId} · ${processId}`, 'success');
-    setStatus($('#input-status'), `已合并读取 ${Object.keys(state.bundle.flows).length} 条流程，可以生成跨流程预览。`, 'success');
+    setStatus($('#child-status'), `复制来源：${childBundle.flows[childBundle.parentId]?.name || processId} · ${processId}（原流程保留）`, 'success');
+    setStatus($('#input-status'), '两条流程已读取，请核对下面的复制方向。', 'success');
     const child = childBundle.flows[childBundle.parentId];
-    announce(`已读取来源：${child?.name || processId}，${Object.keys(child?.nodes || {}).length} 个节点。`, 'success');
+    announce(`复制来源“${child?.name || processId}”已读取，${Object.keys(child?.nodes || {}).length} 个节点 · 用时 ${((performance.now() - started) / 1000).toFixed(1)} 秒。`, 'success');
   } catch (error) {
     setStatus($('#child-status'), error.message, 'error');
     announce(`读取来源流程失败：${error.message}`, 'error');
@@ -247,10 +289,10 @@ function renderPlan(plan) {
   $('#write-confirm-row').hidden = !!writeError;
   $('#confirm-write').checked = false;
   $('#write').disabled = true;
-  $('#write-confirm-label').textContent = `将“${plan.childName}”的 ${plan.insertedNodes.length} 个节点写入“${plan.parentName}”，位置：${plan.insertion?.targetName || plan.callName}之后。`;
-  setStatus($('#write-status'), writeError || '核对目标流程和插入位置后，勾选确认并写入草稿。', writeError ? 'neutral' : 'warning');
+  $('#write-confirm-label').textContent = `确认从“${plan.childName}”复制 ${plan.insertedNodes.length} 个节点，插入“${plan.parentName}”的“${plan.insertion?.targetName || plan.callName}”之后。修改的是“${plan.parentName}”的草稿，来源流程保留。`;
+  setStatus($('#write-status'), writeError || `待写入：“${plan.parentName}”的草稿。请核对上面的复制方向和插入位置。`, writeError ? 'neutral' : 'warning');
   const summary = [
-    ['状态', plan.status === 'candidate' ? '可候选' : plan.status === 'review' ? '需确认' : '已阻塞'],
+    ['状态', plan.status === 'candidate' ? (writeError ? '仅可预览' : '待确认写入') : plan.status === 'review' ? '需核对' : '无法插入'],
     ['新增节点', plan.stats.inserted],
     ['引用调整', plan.stats.references],
     ['阻塞项', plan.stats.blockers],
@@ -325,7 +367,8 @@ async function readCurrentPage({fromUser = false} = {}) {
       $('#parent-json').value = '';
       $('#child-json').value = '';
       $('#child-process-id').value = '';
-      $('#destination-label').textContent = '尚未读取目标流程。';
+      $('#destination-label').textContent = '接收新增节点：尚未读取。';
+      setStatus($('#child-status'), '复制来源：尚未读取。');
       renderCalls();
       renderTargets();
     }
@@ -362,6 +405,29 @@ $('#connect-site').addEventListener('click', connectSite);
 $('#open-guide').addEventListener('click', () => chrome.tabs.create({url: chrome.runtime.getURL('welcome.html')}));
 $('#read-current').addEventListener('click', readCurrentFlow);
 $('#read-child').addEventListener('click', readChildFlow);
+for (const radio of document.querySelectorAll('[name="merge-mode"]')) radio.addEventListener('change', () => {
+  if (!radio.checked) return;
+  state.mode = radio.value;
+  const inline = state.mode === 'inline';
+  $('#source-input-row').hidden = inline;
+  $('#call-row').hidden = !inline;
+  $('#target-row').hidden = inline;
+  $('#source-heading').textContent = inline ? '2. 选择要展开的子流程调用' : '2. 从哪个流程复制';
+  $('#read-child').textContent = inline ? '读取选中的子流程' : '读取要复制的流程';
+  $('#read-child').dataset.idleLabel = $('#read-child').textContent;
+  $('#analyze').textContent = inline ? '预览调用展开（仅预览）' : '预览插入结果';
+  $('#analyze').dataset.idleLabel = $('#analyze').textContent;
+  clearSource();
+});
+
+function clearSource() {
+  state.childBundle = null;
+  state.bundle = state.parentBundle;
+  $('#child-json').value = '';
+  setStatus($('#child-status'), state.mode === 'inline' ? '选中调用后，读取该调用的子流程。' : '复制来源：尚未读取。');
+  invalidatePreview();
+}
+
 $('#load-sample').addEventListener('click', () => {
   invalidatePreview();
   $('#child-process-id').value = '';
@@ -377,6 +443,9 @@ $('#clear').addEventListener('click', () => {
   state.parentBundle = null;
   state.childBundle = null;
   state.plan = null;
+  $('#child-process-id').value = '';
+  $('#destination-label').textContent = '接收新增节点：尚未读取。';
+  setStatus($('#child-status'), '复制来源：尚未读取。');
   renderCalls();
   renderTargets();
   $('#result').hidden = true;
@@ -395,11 +464,14 @@ $('#analyze').addEventListener('click', () => {
   try {
     readInputs();
     const targetId = $('#target-select').value;
-    const childValue = $('#child-process-id').value.trim();
-    const childProcessId = childValue ? workflowId(childValue, state.context?.origin) : '';
-    if (childProcessId && !targetId) throw new Error('请选择插入位置。');
-    if (targetId && childProcessId) {
-      if (!state.childBundle || !state.bundle.flows[childProcessId]) throw new Error('请先读取来源流程。');
+    if (state.mode === 'insert') {
+      if (!targetId) throw new Error('请选择接收流程中要插在其后的节点。');
+      const childValue = $('#child-process-id').value.trim();
+      const childProcessId = childValue ? workflowId(childValue, state.context?.origin) : state.childBundle?.parentId;
+      if (!childProcessId || !state.childBundle || state.childBundle.parentId !== childProcessId) {
+        throw new Error('请先读取要复制的来源流程。');
+      }
+      if (childProcessId === state.parentBundle.parentId) throw new Error('复制来源与接收流程不能相同。');
       const plan = planInsertAfter(
         state.bundle,
         state.parentBundle.parentId,
@@ -412,7 +484,9 @@ $('#analyze').addEventListener('click', () => {
       return;
     }
     const callId = $('#call-select').value;
-    if (!callId) throw new Error('请先选择一个子流程调用节点。');
+    if (!callId) throw new Error('请选择接收流程中要展开的子流程调用。');
+    const call = listCalls(state.parentBundle.flows[state.parentBundle.parentId]).find(item => item.id === callId);
+    if (!state.bundle.flows[call.childId]) throw new Error('请先点击“读取选中的子流程”，再生成展开预览。');
     const plan = planInline(state.bundle, state.bundle.parentId, callId, {confirmSingle: $('#confirm-single').checked});
     renderPlan(plan);
     announce(`合并预览已生成：${planTitle(plan)}，新增 ${plan.stats.inserted} 个节点。`, plan.status === 'blocked' ? 'warning' : 'success');
@@ -509,8 +583,13 @@ $('#backup-export').addEventListener('click', async () => {
     setStatus($('#backup-status'), '已发起备份下载。', 'success');
   } catch (error) { setStatus($('#backup-status'), error.message, 'error'); }
 });
-for (const id of ['parent-json', 'child-json', 'child-process-id']) $(`#${id}`).addEventListener('input', invalidatePreview);
-for (const id of ['target-select', 'call-select', 'confirm-single']) $(`#${id}`).addEventListener('change', invalidatePreview);
+for (const id of ['parent-json', 'child-json']) $(`#${id}`).addEventListener('input', invalidatePreview);
+$('#child-process-id').addEventListener('input', clearSource);
+$('#call-select').addEventListener('change', () => {
+  if (state.mode === 'inline') clearSource();
+  else invalidatePreview();
+});
+for (const id of ['target-select', 'confirm-single']) $(`#${id}`).addEventListener('change', invalidatePreview);
 chrome.tabs.onActivated.addListener(() => readCurrentPage());
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (tabId === state.context?.tabId && (change.url || change.status === 'complete')) readCurrentPage();
