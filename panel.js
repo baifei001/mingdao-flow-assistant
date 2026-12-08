@@ -6,7 +6,11 @@ import {parseSnapshotText, serializePlan} from './src/io.js';
 import {planTitle, retainSelection} from './src/ui-state.js';
 
 const $ = selector => document.querySelector(selector);
-const state = {bundle: null, parentBundle: null, childBundle: null, plan: null, context: null, connected: false, busy: false, consumed: false, mode: 'insert'};
+const state = {
+  bundle: null, parentBundle: null, childBundle: null, plan: null, context: null,
+  connected: false, busy: false, consumed: false, mode: 'insert',
+  copyScope: 'all', selectionSourceId: '', selectedNodeIds: new Set(),
+};
 
 const sampleParent = {
   parentId: 'parent',
@@ -81,9 +85,53 @@ function renderDirection() {
   const call = parent && listCalls(parent).find(item => item.id === $('#call-select').value);
   const child = state.childBundle?.flows[state.childBundle.parentId];
   const target = parent?.nodes[$('#target-select').value];
+  const range = child ? (state.copyScope === 'selected' ? `已勾选的 ${state.selectedNodeIds.size} 个节点` : '全部业务节点') : '';
   $('#transfer-direction').textContent = state.mode === 'inline'
     ? `在“${parent?.name || '未读取的接收流程'}”中展开“${call?.name || '未选择的子流程调用'}”（仅预览）。`
-    : `从“${child?.name || '未读取的复制来源'}”复制 → 插入“${parent?.name || '未读取的接收流程'}”的“${target?.name || '未选择的节点'}”之后。`;
+    : `从“${child?.name || '未读取的复制来源'}”复制${range} → 插入“${parent?.name || '未读取的接收流程'}”的“${target?.name || '未选择的节点'}”之后。`;
+}
+
+function renderSourceNodes() {
+  const child = state.childBundle?.flows[state.childBundle.parentId];
+  $('#copy-range').hidden = state.mode !== 'insert' || !child;
+  const list = $('#source-node-list');
+  list.replaceChildren();
+  if (!child) return;
+  const rows = walkFlow(child).rows.filter(row => row.id !== child.startId && !isHelper(row.node));
+  if (state.selectionSourceId !== child.id) {
+    state.selectionSourceId = child.id;
+    state.selectedNodeIds.clear();
+  }
+  const available = new Set(rows.map(row => row.id));
+  state.selectedNodeIds = new Set([...state.selectedNodeIds].filter(id => available.has(id)));
+  for (const [index, row] of rows.entries()) {
+    const label = document.createElement('label');
+    label.className = 'source-node-row';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.dataset.nodeId = row.id;
+    checkbox.checked = state.selectedNodeIds.has(row.id);
+    checkbox.disabled = state.busy;
+    const text = document.createElement('span');
+    text.textContent = `${index + 1}. ${row.node.name || row.id}`;
+    const detail = document.createElement('small');
+    const type = typeOfNode(row.node);
+    detail.textContent = `${NODE_NAMES[type] || `类型 ${type}`}${[6, 13].includes(type) ? '' : ' · 暂不支持写入'}`;
+    text.append(detail);
+    label.append(checkbox, text);
+    list.append(label);
+  }
+  updateSelectionStatus(rows.length);
+}
+
+function updateSelectionStatus(total = $('#source-node-list').children.length) {
+  const selected = state.copyScope === 'selected';
+  $('#node-picker').hidden = !selected;
+  setStatus($('#node-selection-status'), selected
+    ? `已勾选 ${state.selectedNodeIds.size} / ${total} 个节点 · 按来源流程顺序插入`
+    : `将复制全部 ${total} 个业务节点`,
+  selected && !state.selectedNodeIds.size ? 'warning' : 'neutral');
+  renderDirection();
 }
 
 function setBusy(button, busy, busyLabel) {
@@ -115,6 +163,7 @@ function updateControls() {
     || !state.plan || !!writablePlanError(state.plan) || !$('#confirm-write').checked;
   for (const id of ['parent-json', 'child-json', 'child-process-id', 'confirm-single', 'confirm-write']) $(`#${id}`).disabled = state.busy;
   for (const radio of document.querySelectorAll('[name="merge-mode"]')) radio.disabled = state.busy;
+  for (const control of document.querySelectorAll('#copy-range input, #copy-range button')) control.disabled = state.busy;
   if (state.busy) { $('#target-select').disabled = true; $('#call-select').disabled = true; }
   else {
     $('#target-select').disabled = !state.parentBundle;
@@ -184,6 +233,7 @@ function readInputs() {
   state.bundle = mergeBundles(parentBundle, childBundle);
   renderCalls();
   renderTargets();
+  renderSourceNodes();
   $('#destination-label').textContent = `将被修改：${parentBundle.flows[parentBundle.parentId].name} · ${parentBundle.parentId}`;
   renderDirection();
   setStatus($('#input-status'), '快照已读取，请核对复制方向和插入位置。', 'success');
@@ -217,10 +267,13 @@ async function readCurrentFlow() {
     state.parentBundle = null;
     state.childBundle = null;
     state.bundle = null;
+    state.selectionSourceId = '';
+    state.selectedNodeIds.clear();
     $('#parent-json').value = '';
     $('#child-json').value = '';
     $('#destination-label').textContent = '正在读取接收流程…';
     setStatus($('#child-status'), '复制来源：尚未读取。');
+    renderSourceNodes();
     invalidatePreview();
     const raw = await readWithProgress(state.context.processId, '接收流程');
     const bundle = parseSnapshotText(JSON.stringify(raw), '读取的流程配置');
@@ -234,6 +287,7 @@ async function readCurrentFlow() {
     $('#result').hidden = true;
     renderCalls();
     renderTargets();
+    renderSourceNodes();
     const flow = bundle.flows[bundle.parentId];
     setStatus($('#input-status'), `接收流程“${flow.name}”已读取，请继续选择复制来源。`, 'success');
     $('#destination-label').textContent = `将被修改：${flow.name} · ${flow.id}`;
@@ -267,6 +321,7 @@ async function readChildFlow() {
     $('#child-process-id').value = processId;
     renderCalls();
     renderTargets();
+    renderSourceNodes();
     setStatus($('#child-status'), `复制来源：${childBundle.flows[childBundle.parentId]?.name || processId} · ${processId}（原流程保留）`, 'success');
     setStatus($('#input-status'), '两条流程已读取，请核对下面的复制方向。', 'success');
     const child = childBundle.flows[childBundle.parentId];
@@ -289,7 +344,7 @@ function renderPlan(plan) {
   $('#write-confirm-row').hidden = !!writeError;
   $('#confirm-write').checked = false;
   $('#write').disabled = true;
-  $('#write-confirm-label').textContent = `确认从“${plan.childName}”复制 ${plan.insertedNodes.length} 个节点，插入“${plan.parentName}”的“${plan.insertion?.targetName || plan.callName}”之后。修改的是“${plan.parentName}”的草稿，来源流程保留。`;
+  $('#write-confirm-label').textContent = `确认从“${plan.childName}”复制${plan.selection?.mode === 'selected' ? '勾选的' : ''} ${plan.insertedNodes.length} 个节点，插入“${plan.parentName}”的“${plan.insertion?.targetName || plan.callName}”之后。修改的是“${plan.parentName}”的草稿，来源流程保留。`;
   setStatus($('#write-status'), writeError || `待写入：“${plan.parentName}”的草稿。请核对上面的复制方向和插入位置。`, writeError ? 'neutral' : 'warning');
   const summary = [
     ['状态', plan.status === 'candidate' ? (writeError ? '仅可预览' : '待确认写入') : plan.status === 'review' ? '需核对' : '无法插入'],
@@ -364,6 +419,8 @@ async function readCurrentPage({fromUser = false} = {}) {
       state.parentBundle = null;
       state.childBundle = null;
       state.bundle = null;
+      state.selectionSourceId = '';
+      state.selectedNodeIds.clear();
       $('#parent-json').value = '';
       $('#child-json').value = '';
       $('#child-process-id').value = '';
@@ -371,6 +428,7 @@ async function readCurrentPage({fromUser = false} = {}) {
       setStatus($('#child-status'), '复制来源：尚未读取。');
       renderCalls();
       renderTargets();
+      renderSourceNodes();
     }
     if (!parsed) {
       setStatus($('#page-status'), '当前页面不是可识别的明道云流程设计器地址。', 'warning');
@@ -420,10 +478,15 @@ for (const radio of document.querySelectorAll('[name="merge-mode"]')) radio.addE
   clearSource();
 });
 
-function clearSource() {
+function clearSource({resetSelection = false} = {}) {
   state.childBundle = null;
   state.bundle = state.parentBundle;
   $('#child-json').value = '';
+  if (resetSelection) {
+    state.selectionSourceId = '';
+    state.selectedNodeIds.clear();
+  }
+  renderSourceNodes();
   setStatus($('#child-status'), state.mode === 'inline' ? '选中调用后，读取该调用的子流程。' : '复制来源：尚未读取。');
   invalidatePreview();
 }
@@ -443,11 +506,14 @@ $('#clear').addEventListener('click', () => {
   state.parentBundle = null;
   state.childBundle = null;
   state.plan = null;
+  state.selectionSourceId = '';
+  state.selectedNodeIds.clear();
   $('#child-process-id').value = '';
   $('#destination-label').textContent = '接收新增节点：尚未读取。';
   setStatus($('#child-status'), '复制来源：尚未读取。');
   renderCalls();
   renderTargets();
+  renderSourceNodes();
   $('#result').hidden = true;
   $('#write-confirm-row').hidden = true;
   $('#write').disabled = true;
@@ -477,7 +543,10 @@ $('#analyze').addEventListener('click', () => {
         state.parentBundle.parentId,
         childProcessId,
         targetId,
-        {confirmSingle: $('#confirm-single').checked},
+        {
+          confirmSingle: $('#confirm-single').checked,
+          ...(state.copyScope === 'selected' ? {selectedNodeIds: [...state.selectedNodeIds]} : {}),
+        },
       );
       renderPlan(plan);
       announce(`合并预览已生成：${planTitle(plan)}，新增 ${plan.stats.inserted} 个节点。`, plan.status === 'blocked' ? 'warning' : 'success');
@@ -584,7 +653,30 @@ $('#backup-export').addEventListener('click', async () => {
   } catch (error) { setStatus($('#backup-status'), error.message, 'error'); }
 });
 for (const id of ['parent-json', 'child-json']) $(`#${id}`).addEventListener('input', invalidatePreview);
-$('#child-process-id').addEventListener('input', clearSource);
+$('#child-process-id').addEventListener('input', () => clearSource({resetSelection: true}));
+for (const radio of document.querySelectorAll('[name="copy-scope"]')) radio.addEventListener('change', () => {
+  if (!radio.checked) return;
+  state.copyScope = radio.value;
+  updateSelectionStatus();
+  invalidatePreview();
+});
+$('#source-node-list').addEventListener('change', event => {
+  const id = event.target.dataset.nodeId;
+  if (!id || state.busy) return;
+  if (event.target.checked) state.selectedNodeIds.add(id);
+  else state.selectedNodeIds.delete(id);
+  updateSelectionStatus();
+  invalidatePreview();
+});
+for (const [button, all] of [['select-all-nodes', true], ['deselect-all-nodes', false]]) {
+  $(`#${button}`).addEventListener('click', () => {
+    state.selectedNodeIds = all
+      ? new Set([...document.querySelectorAll('#source-node-list input')].map(input => input.dataset.nodeId))
+      : new Set();
+    renderSourceNodes();
+    invalidatePreview();
+  });
+}
 $('#call-select').addEventListener('change', () => {
   if (state.mode === 'inline') clearSource();
   else invalidatePreview();

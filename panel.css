@@ -60,8 +60,19 @@ select { height: 34px; padding: 0 9px; }
 .mode-switch label { display: flex; gap: 8px; align-items: flex-start; line-height: 1.5; }
 .mode-switch input { margin: 2px 0 0; accent-color: var(--blue); flex-shrink: 0; }
 .transfer-direction { margin: 18px 0; padding: 12px 0 12px 12px; border-left: 3px solid var(--green); font-size: 13px; line-height: 1.8; overflow-wrap: anywhere; }
-.cross-flow-grid input { width: 100%; height: 34px; margin-top: 6px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px; background: #fbfcfd; color: var(--text); font: 11px ui-monospace, SFMono-Regular, Consolas, monospace; }
-.cross-flow-grid input:focus { outline: 2px solid #b9d0f8; outline-offset: 1px; border-color: var(--blue); }
+.cross-flow-grid input[type="text"] { width: 100%; height: 34px; margin-top: 6px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px; background: #fbfcfd; color: var(--text); font: 11px ui-monospace, SFMono-Regular, Consolas, monospace; }
+.cross-flow-grid input[type="text"]:focus { outline: 2px solid #b9d0f8; outline-offset: 1px; border-color: var(--blue); }
+.copy-range-options { display: flex; flex-wrap: wrap; gap: 12px 18px; margin: 8px 0 12px; padding: 0; border: 0; font-size: 12px; }
+.copy-range-options legend { margin-bottom: 10px; font-weight: 650; }
+.copy-range-options label { display: flex; align-items: center; gap: 6px; }
+.copy-range-options input, .source-node-row input { width: 16px; height: 16px; margin: 0; accent-color: var(--blue); flex-shrink: 0; }
+.source-node-list { max-height: 280px; overflow: auto; margin-bottom: 10px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.source-node-row { display: flex; align-items: flex-start; gap: 10px; min-height: 46px; padding: 10px 4px; font-size: 12px; cursor: pointer; }
+.source-node-row + .source-node-row { border-top: 1px solid var(--border); }
+.source-node-row span { min-width: 0; overflow-wrap: anywhere; line-height: 1.5; }
+.source-node-row small { display: block; color: var(--muted); font-size: 11px; }
+.source-node-row:has(input:checked) { background: #edf8f2; }
+.source-node-row input { margin-top: 2px; }
 .compact { margin-bottom: 0; }
 .check-field { display: flex; align-items: center; gap: 8px; min-height: 34px; font-weight: 500; }
 .check-field input { width: 15px; height: 15px; accent-color: var(--blue); }

@@ -62,6 +62,21 @@
           </label>
           <button id="read-child" class="button secondary" type="button" disabled>读取要复制的流程</button>
           <div id="child-status" class="status neutral">复制来源：尚未读取。</div>
+          <div id="copy-range" hidden>
+            <fieldset class="copy-range-options">
+              <legend>复制范围</legend>
+              <label><input type="radio" name="copy-scope" value="all" checked>全部业务节点</label>
+              <label><input type="radio" name="copy-scope" value="selected">勾选节点</label>
+            </fieldset>
+            <div id="node-picker" hidden>
+              <div class="actions">
+                <button id="select-all-nodes" class="button secondary" type="button">全选</button>
+                <button id="deselect-all-nodes" class="button secondary" type="button">清空选择</button>
+              </div>
+              <div id="source-node-list" class="source-node-list" aria-label="来源流程中要复制的节点"></div>
+            </div>
+            <div id="node-selection-status" class="status neutral" role="status" aria-live="polite"></div>
+          </div>
           <div id="target-row">
             <h2>3. 插到接收流程的哪里</h2>
             <label class="field compact">

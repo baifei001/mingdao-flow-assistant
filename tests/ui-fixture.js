@@ -27,12 +27,26 @@ if (new URLSearchParams(location.search).has('calls')) {
     selectNodeId: startId, nextExecute: true, prveId: nextId, nextId: '99',
   };
 }
+if (new URLSearchParams(location.search).has('selection')) {
+  const middleId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+  const lastId = 'cccccccccccccccccccccccc';
+  flows[childId].flowNodeMap[queryId].nextId = middleId;
+  flows[childId].flowNodeMap[middleId] = {
+    id: middleId, typeId: 6, name: '写入预订备注', appId: 'orders', appType: 1,
+    actionId: '2', selectNodeId: childStart, fields: [], prveId: queryId, nextId: lastId,
+  };
+  flows[childId].flowNodeMap[lastId] = {
+    id: lastId, typeId: 6, name: '更新预订状态', appId: 'orders', appType: 1,
+    actionId: '2', selectNodeId: queryId, fields: [], prveId: middleId, nextId: '99',
+  };
+}
 let granted = false;
 let firstDenial = new URLSearchParams(location.search).has('deny');
 const data = {};
 const event = () => ({addListener() {}});
 const progressListeners = new Set();
 const detailDelay = Number(new URLSearchParams(location.search).get('delay')) || 0;
+let createdCount = 0;
 const api = {
   permissions: {
     contains: async () => granted,
@@ -64,7 +78,7 @@ const api = {
     }
     else if (request.action === 'add') {
       const map = flows[request.processId].flowNodeMap;
-      const id = '777777777777777777777777';
+      const id = (BigInt('0x777777777777777777777777') + BigInt(createdCount++)).toString(16);
       const prev = map[request.payload.prveId];
       map[id] = {id, typeId: request.payload.typeId, name: request.payload.name, prveId: prev.id, nextId: prev.nextId};
       map[prev.nextId].prveId = id;

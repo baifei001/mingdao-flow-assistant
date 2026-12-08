@@ -119,9 +119,13 @@ export function createBrowserService(api) {
       const parentBundle = normalizeBundle(parentRaw);
       const childBundle = normalizeBundle(childRaw);
       const bundle = {flows: {...parentBundle.flows, ...childBundle.flows}};
-      const fresh = planInsertAfter(bundle, plan.parentId, plan.childId, plan.insertion.targetId, {confirmSingle: options.confirmSingle === true});
+      const fresh = planInsertAfter(bundle, plan.parentId, plan.childId, plan.insertion.targetId, {
+        confirmSingle: options.confirmSingle === true,
+        ...(plan.selection?.mode === 'selected' ? {selectedNodeIds: plan.selection.nodeIds} : {}),
+      });
       const comparable = candidate => ({
         status: candidate.status, insertion: candidate.insertion,
+        selection: candidate.selection || {mode: 'all'},
         nodes: candidate.insertedNodes, patches: candidate.parentPatches, before: candidate.before,
       });
       if (JSON.stringify(canonical(comparable(plan))) !== JSON.stringify(canonical(comparable(fresh)))) {

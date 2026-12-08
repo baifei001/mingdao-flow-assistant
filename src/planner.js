@@ -26,6 +26,15 @@ export function inspectReferences(value, visitor, path = '', key = '') {
   for (const token of tokens(value)) visitor({id: token.id, field: token.field, path, kind: 'template', value});
 }
 
+function inspectUnselectedValues(value, omittedIds, visitor, path = '', key = '') {
+  if (Array.isArray(value)) return value.forEach((item, index) => inspectUnselectedValues(item, omittedIds, visitor, `${path}[${index}]`, key));
+  if (value && typeof value === 'object') return Object.entries(value).forEach(([name, item]) =>
+    inspectUnselectedValues(item, omittedIds, visitor, path ? `${path}.${name}` : name, name));
+  if (typeof value === 'string' && omittedIds.has(value) && !ID_KEYS.has(key) && !LITERAL_KEYS.has(key)) {
+    visitor({id: value, path});
+  }
+}
+
 export function rewriteReferences(value, mapping, changes = [], path = '', key = '', unknown = []) {
   if (Array.isArray(value)) {
     if (key === 'flowIds') return value.map((id, i) => replaceId(id, mapping, changes, `${path}[${i}]`));
@@ -169,6 +178,7 @@ export function planInsertAfter(bundle, parentId, childId, targetId, options = {
     childId,
     childName: child?.name || childId,
     insertion: {targetId, targetName: target?.name || targetId, position: 'after'},
+    selection: {mode: 'all'},
     issues,
     changes,
     nodeMapping: {},
@@ -227,12 +237,29 @@ export function planInsertAfter(bundle, parentId, childId, targetId, options = {
   }
   if (sourceType === 13) issue('blocker', 'collection_source', '目标节点输出多条/数组数据，不能映射为单条子流程开始记录。', targetId);
   else if (!knownSingle && !options.confirmSingle) issue('review', 'confirm_single', '请确认目标节点输出在业务上始终是单条记录。', targetId);
-  const selectedRows = childWalk.rows.filter(row => row.id !== child.startId && !isHelper(row.node));
+  const availableRows = childWalk.rows.filter(row => row.id !== child.startId && !isHelper(row.node));
+  const partial = options.selectedNodeIds !== undefined;
+  let selectedRows = availableRows;
+  if (partial) {
+    base.selection = {mode: 'selected', nodeIds: []};
+    const requested = options.selectedNodeIds;
+    const availableIds = new Set(availableRows.map(row => row.id));
+    if (!Array.isArray(requested) || !requested.length || requested.length > availableRows.length
+      || new Set(requested).size !== requested.length
+      || requested.some(id => typeof id !== 'string' || !availableIds.has(id))) {
+      issue('blocker', 'invalid_selection', '请选择至少一个有效的来源业务节点；已删除、重复或开始节点不能作为复制范围。');
+      return finish();
+    }
+    const requestedIds = new Set(requested);
+    selectedRows = availableRows.filter(row => requestedIds.has(row.id));
+    base.selection.nodeIds = selectedRows.map(row => row.id);
+  }
   const mapping = Object.create(null);
   mapping[child.startId] = targetId;
   const namespace = `preview_insert_${targetId}_`;
   for (const {node} of selectedRows) mapping[node.id] = namespace + node.id;
   base.nodeMapping = {...mapping};
+  const omittedIds = new Set(Object.keys(child.nodes).filter(id => id !== child.startId && !Object.hasOwn(mapping, id)));
   if (!selectedRows.length || TERMINALS.has(childStart?.nextId)) issue('review', 'empty_child', '子流程没有可展开的业务节点。');
   const helperIds = new Set(Object.keys(child.nodes).filter(id => isHelper(child.nodes[id])));
   for (const id of helperIds) {
@@ -246,16 +273,26 @@ export function planInsertAfter(bundle, parentId, childId, targetId, options = {
     if (!SUPPORTED.has(typeOf(node))) issue('blocker', 'unsupported_node', `节点“${node.name || node.id}”类型 ${typeOf(node)} 尚不支持等价展开。`, node.id);
     if (node.isException || node.exceptionId || node.exceptionFlowId) issue('blocker', 'exception_scope', '存在异常处理路径，需要保留原异常作用范围。', node.id);
     inspectReferences(node, ref => {
+      if (partial && ref.kind === 'node-id' && ['nextId', 'prveId', 'prevId'].includes(ref.path)) return;
+      if (partial && omittedIds.has(ref.id) && !helperIds.has(ref.id)) {
+        issue('blocker', 'unselected_dependency', `“${node.name || node.id}”依赖未勾选的节点“${child.nodes[ref.id]?.name || ref.id}”。请一并勾选该节点，或先在来源流程调整引用。位置：${ref.path}`, node.id);
+        return;
+      }
       if (helperIds.has(ref.id)) issue('blocker', 'helper_scope', `“${node.name || node.id}”引用子流程独立的系统/局部参数，不能直接借用父流程参数。`, node.id);
       else if (!TERMINALS.has(ref.id) && !Object.hasOwn(mapping, ref.id) && ref.kind !== 'node-id') issue('blocker', 'unresolved_template', `“${node.name || node.id}”引用了未识别节点：${ref.id}`, node.id);
       else if (ref.kind === 'node-id' && !TERMINALS.has(ref.id) && !child.nodes[ref.id] && !['id', 'parentId'].includes(ref.path.split('.').at(-1))) issue('blocker', 'unresolved_reference', `“${node.name || node.id}”引用了子流程外节点：${ref.id}`, node.id);
     });
+    if (partial) inspectUnselectedValues(node, omittedIds, ref => {
+      issue('review', 'unselected_value', `“${node.name || node.id}”的 ${ref.path} 含有未勾选节点“${child.nodes[ref.id]?.name || ref.id}”的编号，无法确认是否为数据引用，暂不写入。`, node.id);
+    });
   }
-  for (const row of selectedRows) {
+  for (const [index, row] of selectedRows.entries()) {
     const config = rewriteReferences(clone(row.node), mapping, changes, `nodes.${row.id}`, '', unknown);
     config.id = mapping[row.id];
     config.alias = '';
-    if (TERMINALS.has(row.node.nextId)) config.nextId = target.nextId || '';
+    config.nextId = selectedRows[index + 1] ? mapping[selectedRows[index + 1].id] : target.nextId || '';
+    config.prveId = index ? mapping[selectedRows[index - 1].id] : targetId;
+    if (Object.hasOwn(config, 'prevId')) config.prevId = config.prveId;
     base.insertedNodes.push({
       oldId: row.id,
       previewId: config.id,
@@ -266,7 +303,7 @@ export function planInsertAfter(bundle, parentId, childId, targetId, options = {
     });
   }
   for (const item of unknown) issue('review', 'unmapped_value', `${item.message} 位置：${item.path}`);
-  const entry = mapping[childStart?.nextId] || target.nextId || '';
+  const entry = base.insertedNodes[0]?.previewId || target.nextId || '';
   base.executionGuard.entry = entry;
   if (selectedRows.length) base.parentPatches.push({nodeId: targetId, field: 'nextId', before: target.nextId || '', after: entry});
   base.after = base.before.flatMap(row => row.id !== targetId ? [row] : [

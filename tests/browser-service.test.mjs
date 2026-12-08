@@ -29,6 +29,7 @@ function fixture({granted = true, moved = false, mutate = false, failSave = fals
   };
   const stored = {};
   const requests = [];
+  let createdCount = 0;
   const api = {
     tabs: {get: async () => ({id: 7, url: moved ? 'https://other.test/' : `${origin}/workflowedit/${parentId}`})},
     permissions: {contains: async () => granted},
@@ -52,7 +53,7 @@ function fixture({granted = true, moved = false, mutate = false, failSave = fals
       else if (mutate && request.action === 'add') {
         assert.ok(Object.keys(stored).some(key => key.startsWith('backup:')), 'backup must precede mutation');
         const map = records[request.processId].flowNodeMap;
-        const id = '777777777777777777777777';
+        const id = (BigInt('0x777777777777777777777777') + BigInt(createdCount++)).toString(16);
         const previous = map[request.payload.prveId];
         map[id] = {id, typeId: request.payload.typeId, name: request.payload.name,
           prveId: previous.id, nextId: previous.nextId};
@@ -151,11 +152,85 @@ test('stale previews fail before node creation', async () => {
   assert.deepEqual(f.stored, {});
 });
 
-async function planFor(f) {
+async function planFor(f, options = {}) {
   const parent = normalizeBundle(await f.service.readBundle(f.context, parentId));
   const child = normalizeBundle(await f.service.readBundle(f.context, childId));
-  return planInsertAfter({flows: {...parent.flows, ...child.flows}}, parentId, childId, startId);
+  return planInsertAfter({flows: {...parent.flows, ...child.flows}}, parentId, childId, startId, options);
 }
+
+function addSelectableNode(f) {
+  const id = '888888888888888888888888';
+  f.records[childId].flowNodeMap[queryId].nextId = id;
+  f.records[childId].flowNodeMap[id] = {
+    id, typeId: 6, name: '仅复制此节点', prveId: queryId, nextId: '99',
+    appId: 'orders', appType: 1, actionId: '2', selectNodeId: childStart, fields: [],
+  };
+  return id;
+}
+
+test('confirmed partial insertion creates only the selected node and preserves the source', async () => {
+  const f = fixture({mutate: true});
+  const selected = addSelectableNode(f);
+  const originalSource = structuredClone(f.records[childId]);
+  const plan = await planFor(f, {selectedNodeIds: [selected]});
+  assert.deepEqual(plan.insertedNodes.map(node => node.oldId), [selected]);
+  const result = await f.service.write(f.context, plan, 'WRITE_ORIGINAL');
+  assert.deepEqual(result.created.map(node => node.name), ['仅复制此节点']);
+  assert.equal(f.requests.filter(request => request.action === 'add').length, 1);
+  const map = f.records[parentId].flowNodeMap;
+  assert.equal(map[startId].nextId, result.created[0].realId);
+  assert.equal(map[result.created[0].realId].nextId, nextId);
+  assert.equal(map[result.created[0].realId].selectNodeId, startId);
+  assert.equal(map[nextId].prveId, result.created[0].realId);
+  assert.deepEqual(f.records[childId], originalSource);
+});
+
+test('new omitted-node dependencies invalidate a partial preview before any writes', async () => {
+  const f = fixture({mutate: true});
+  const selected = addSelectableNode(f);
+  const plan = await planFor(f, {selectedNodeIds: [selected]});
+  f.records[childId].flowNodeMap[selected].selectNodeId = queryId;
+  await assert.rejects(() => f.service.write(f.context, plan, 'WRITE_ORIGINAL'), /变化|重新/);
+  assert.equal(f.requests.some(request => ['add', 'save'].includes(request.action)), false);
+  assert.deepEqual(f.stored, {});
+});
+
+test('non-contiguous partial insertion writes the selected chain and remaps its internal references', async () => {
+  const f = fixture({mutate: true});
+  const skipped = addSelectableNode(f);
+  const last = '999999999999999999999999';
+  f.records[childId].flowNodeMap[skipped].nextId = last;
+  f.records[childId].flowNodeMap[last] = {
+    id: last, typeId: 6, name: '末尾处理', prveId: skipped, nextId: '99',
+    appId: 'orders', appType: 1, actionId: '2',
+    fields: [{nodeId: queryId, value: `{${childStart}.rowid}`}],
+  };
+  const originalSource = structuredClone(f.records[childId]);
+  const plan = await planFor(f, {selectedNodeIds: [last, queryId]});
+  assert.deepEqual(plan.insertedNodes.map(node => node.oldId), [queryId, last]);
+  const result = await f.service.write(f.context, plan, 'WRITE_ORIGINAL');
+  assert.equal(result.created.length, 2);
+  const [firstId, lastId] = result.created.map(node => node.realId);
+  const map = f.records[parentId].flowNodeMap;
+  assert.equal(map[startId].nextId, firstId);
+  assert.equal(map[firstId].nextId, lastId);
+  assert.equal(map[lastId].nextId, nextId);
+  assert.equal(map[lastId].prveId, firstId);
+  assert.equal(map[nextId].prveId, lastId);
+  assert.equal(map[lastId].fields[0].nodeId, firstId);
+  assert.equal(map[lastId].fields[0].value, `{${startId}.rowid}`);
+  assert.deepEqual(f.records[childId], originalSource);
+});
+
+test('a tampered selection is rejected before the backup or first mutation', async () => {
+  const f = fixture({mutate: true});
+  const selected = addSelectableNode(f);
+  const plan = await planFor(f, {selectedNodeIds: [selected]});
+  plan.selection.nodeIds = [];
+  await assert.rejects(() => f.service.write(f.context, plan, 'WRITE_ORIGINAL'), /变化|重新/);
+  assert.equal(f.requests.some(request => ['add', 'save'].includes(request.action)), false);
+  assert.deepEqual(f.stored, {});
+});
 
 test('confirmed browser-only insertion keeps continuation and local backup, then rejects replay', async () => {
   const f = fixture({mutate: true});
